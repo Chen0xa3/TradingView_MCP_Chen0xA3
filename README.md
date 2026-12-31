@@ -1,6 +1,6 @@
 # TradingView_MCP_Chen0xA3
 
-**当前版本 [v1.2.0](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.2.0)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
+**当前版本 [v1.2.1](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.2.1)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
 
 让 Grok Bot 或其他 Agent 读取你已获授权的 TradingView 私人指标。扫描直接读取图表绘制的数据，日常无需截图或让大模型识图。
 
