@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { claim } from './guard.js';
-import { evaluate, getClient, port } from './connection.js';
+import { bounded, check, command, phase } from './deadline.js';
+import { evaluate, getClient, port, pinChart, disconnect } from './connection.js';
 import { matchSymbol, normalizeResolution, readSwitchState, waitForChartReady, setSymbol, setTimeframe } from './wait.js';
 
 // Serialized into the chart page. Only inspect already rendered study outputs.
@@ -129,7 +130,8 @@ function view(action, value) {
   model.model().fullUpdate();
 }
 
-const inPage = (fn, ...args) => evaluate('(' + fn.toString() + ')(...' + JSON.stringify(args) + ')');
+const inPage = (fn, ...args) => evaluate('(' + fn.toString() + ')(...' + JSON.stringify(args) + ')',
+  {}, fn===inspectChart || (fn===view && args[0]==='save'));
 
 export async function repaint() {
   const ok = await evaluate(`new Promise(resolve => {
@@ -137,7 +139,7 @@ export async function repaint() {
     requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
       clearTimeout(timer); resolve(true);
     })));
-  })`, { awaitPromise: true });
+  })`, { awaitPromise: true }, true);
   if (!ok) throw Error('Chart did not repaint. Bring TradingView to the foreground.');
 }
 
@@ -169,15 +171,21 @@ export function checkFrame(before, after = before) {
 
 async function switchTo(symbol, resolution) {
   const state = await readSwitchState();
+  if (state.pending_switch) throw Error('Previous chart switch still pending');
   if (state.symbol !== symbol || !state.loaded) {
+    phase('symbol');
     const result = await setSymbol({ symbol });
-    if (!result.success) throw Error(result.error);
+    if (!result.success) throw Object.assign(Error(result.error),{code:result.reason});
   }
-  if (normalizeResolution((await readSwitchState()).resolution) !== normalizeResolution(resolution)) {
+  const current = await readSwitchState();
+  if (current.pending_switch) throw Error('Previous chart switch still pending');
+  if (normalizeResolution(current.resolution) !== normalizeResolution(resolution)) {
+    phase('timeframe');
     const result = await setTimeframe({ timeframe: normalizeResolution(resolution) });
-    if (!result.success) throw Error(result.error);
+    if (!result.success) throw Object.assign(Error(result.error),{code:result.reason});
   }
   const actual = await readSwitchState();
+  if (actual.pending_switch) throw Error('Previous chart switch still pending');
   checkTarget(actual, symbol, resolution);
   if (!actual.loaded) throw Error('No loaded bars');
   return actual;
@@ -209,32 +217,48 @@ export async function withChart(temporary, run) {
   busy = true;
   let client, emulate, saved, result, failure;
   try {
-    client = await getClient();
-    const background = await evaluate('document.visibilityState !== "visible"');
-    // Keep animation frames running even if the user changes apps mid-capture.
-    await client.Emulation.setFocusEmulationEnabled({ enabled: true });
-    emulate = true;
-    await repaint();
-    if (!(await waitForChartReady()).ready) throw Error('Start on a valid, loaded chart');
-    if (await evaluate(`[...document.querySelectorAll('[role="dialog"],[aria-modal="true"]')].some(e => e.clientHeight)`))
-      throw Error('Close the dialog covering TradingView');
-    const original = await inPage(view, 'save');
+    const {original,background} = await bounded(25000, async()=>{
+      const current = await getClient();
+      check();
+      pinChart(true);
+      client = current;
+      const background = await evaluate('document.visibilityState !== "visible"');
+      // Keep animation frames running even if the user changes apps mid-capture.
+      await command(()=>client.Emulation.setFocusEmulationEnabled({ enabled: true }));
+      emulate = true;
+      await repaint();
+      if (!(await waitForChartReady()).ready) throw Error('Start on a valid, loaded chart');
+      if (await evaluate(`[...document.querySelectorAll('[role="dialog"],[aria-modal="true"]')].some(e => e.clientHeight)`))
+        throw Error('Close the dialog covering TradingView');
+      const original = await inPage(view, 'save');
+      return {original,background};
+    });
     if (temporary) saved = original;
     result = await run({ client, original, background });
   } catch (err) {
     failure = err;
   } finally {
     try {
-      if (saved) {
-        const range = await restore(saved);
+      if (saved && !result?.unsafe && !failure?.unsafe) {
+        const range = await bounded(25000,()=>restore(saved));
         if (result?.metadata) result.metadata.restored_range = range;
       }
     } catch (err) {
-      failure = Error((failure ? failure.message + '. ' : '') + 'Restore failed: ' + err.message);
+      if (result?.failures) {
+        result.success = false;
+        result.restore = {ok:false,error:'Restore failed: '+err.message};
+      } else failure = Error((failure ? failure.message + '. ' : '') + 'Restore failed: ' + err.message);
     } finally {
       try {
-        if (emulate) await client.Emulation.setFocusEmulationEnabled({ enabled: false });
+        if (emulate) await bounded(1500,()=>client.Emulation.setFocusEmulationEnabled({enabled:false}));
+      } catch {
+        if (result?.failures) {
+          result.success = false;
+          result.restore ??= {ok:false,error:'Focus cleanup failed'};
+        } else failure ??= Error('Focus cleanup failed');
       } finally {
+        pinChart(false);
+        if (failure || result?.unsafe || result?.restore?.ok===false || result?.attempts?.some(a=>a.status==='timeout')) await disconnect();
         busy = false;
         release();
       }
@@ -245,13 +269,16 @@ export async function withChart(temporary, run) {
 }
 
 export async function prepareChart(symbol, resolution, bars, region, timeout) {
+  phase('chart');
   const target = await switchTo(symbol, resolution);
+  phase('studies');
   const read = async () => {
     const state = await inPage(inspectChart, region);
     checkTarget(state, target.symbol, target.resolution);
     return state;
   };
   await waitStudies(read, timeout);
+  phase('layout');
   await inPage(view, bars ? 'fit' : 'clear', bars);
   await repaint();
   // A zoom can restore the cursor on a later paint. Clear it before the first
@@ -263,7 +290,7 @@ export async function prepareChart(symbol, resolution, bars, region, timeout) {
     first = false;
     if (!clear) return frame;
     const client = await getClient();
-    await client.Input.dispatchMouseEvent({ type: 'mouseMoved', x: 0, y: 0 });
+    await command(()=>client.Input.dispatchMouseEvent({ type: 'mouseMoved', x: 0, y: 0 }));
     await inPage(view, 'clear');
     await repaint();
     return read();

@@ -119,6 +119,8 @@ async function setup() {
     console.log([bar.symbol, bar.timeframe, bar.confirmed ? '已收盘' : '盘中未确认',
       '图表末根收盘时刻', format.format(bar.close_time * 1000), zone].join(' | '));
   const expected = symbols.length * timeframes.length;
+  if (result.unsafe || result.restore?.ok===false)
+    throw Error('图表状态或恢复未确认。已保留结果，请先核对图表，勿重复启动扫描。');
   if (!result.success || result.checked !== expected)
     throw Error('实扫未全部通过 ' + result.checked + '/' + expected + '，检查 failures 后重试。');
   console.log('实扫通过 ' + result.checked + '/' + expected + '。');

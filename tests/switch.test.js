@@ -9,7 +9,12 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { matchSymbol, normalizeResolution, waitForChartReady } from '../src/wait.js';
+import { monitor, scanSignals, readSignals } from '../src/signals.js';
+import { prepareChart, withChart } from '../src/look.js';
 import { disconnect } from '../src/connection.js';
 import { readSwitchState, setSymbol, setTimeframe } from '../src/wait.js';
 
@@ -167,9 +172,12 @@ function fakeChart() {
 }
 
 describe('switching through a simulated chart', () => {
-  let fake, http, wss, port;
+  let fake, http, wss, port, home;
+  const originalHome=process.env.HOME;
 
   before(async () => {
+    home=mkdtempSync(join(tmpdir(),'chart-test-'));
+    process.env.HOME=home;
     http = createServer((req, res) => {
       const target = { id: 'T', type: 'page', url: 'https://www.tradingview.com/chart/x/', webSocketDebuggerUrl: `ws://localhost:${port}/devtools/page/T` };
       res.setHeader('content-type', 'application/json');
@@ -181,7 +189,8 @@ describe('switching through a simulated chart', () => {
       let result = {};
       if (method === 'Runtime.evaluate') {
         try {
-          let value = vm.runInContext(params.expression, fake.context);
+          if (fake.drop?.(params.expression)) return;
+          let value = fake.stub?.(params.expression) ?? vm.runInContext(params.expression, fake.context);
           if (params.awaitPromise) value = await value;
           result = { result: { value } };
         } catch (e) { result = { result: {}, exceptionDetails: { text: e.message } }; }
@@ -198,6 +207,9 @@ describe('switching through a simulated chart', () => {
     wss.close();
     http.closeAllConnections();
     http.close();
+    if (originalHome===undefined) delete process.env.HOME;
+    else process.env.HOME=originalHome;
+    rmSync(home,{recursive:true,force:true});
   });
   beforeEach(() => { fake = fakeChart(); });
 
@@ -228,6 +240,125 @@ describe('switching through a simulated chart', () => {
     const r = await setSymbol({ symbol: "X'); window.hacked = true; ('" });
     assert.equal(r.success, false);
     assert.equal(fake.context.window.hacked, undefined);
+  });
+
+  it('recovers from a missing CDP state response and rejects the wrong period',async()=>{
+    fake.c.symbol='DEMO:B';
+    fake.c.resolution='60';
+    const chart=fake.context.window.TradingViewApi._activeChartWidgetWV.value();
+    const switches=[];
+    chart.setResolution = async r=>{ switches.push(r); return true; };
+    let lost=false;
+    fake.drop=expr=>{
+      if (!lost && switches.length && expr.includes('var mine = slot')) return lost=true;
+      return false;
+    };
+    const result=await scanSignals({symbols:['DEMO:B','DEMO:C'],timeframes:['4H'],timeout_ms:300},
+      async (symbol,tf,ms)=>{
+        if (symbol==='DEMO:B') return readSignals(symbol,tf,ms);
+        return {symbol,timeframe:tf,resolution:'240',rows:[{time:1,confirmed:true,signals:[]}]};
+      });
+    assert.equal(lost,true);
+    assert.deepEqual(switches,['240','240']);
+    assert.deepEqual(result.attempts.map(a=>a.symbol),['DEMO:B','DEMO:C','DEMO:B']);
+    assert.equal(result.checked,1);
+    assert.equal(result.hits.length,0);
+    assert.equal(result.failures[0].symbol,'DEMO:B');
+    assert.equal(result.attempts[0].actual.resolution,'60');
+    assert.equal(result.attempts[0].stage,'timeframe');
+    assert.equal(result.attempts[0].recovery,'ready');
+    assert.ok(result.elapsed_ms<2500);
+  });
+
+  it('never switches again or restores over an unconfirmed browser operation', {timeout:7000},async()=>{
+    const mutations=[];
+    fake.c.symbol='DEMO:B';
+    fake.c.resolution='60';
+    const chart=fake.context.window.TradingViewApi._activeChartWidgetWV.value();
+    chart.setResolution = r=>{mutations.push(r);return new Promise(()=>{});};
+    fake.drop=expr=>false;
+    const r=await scanSignals({symbols:['DEMO:B','DEMO:C'],timeframes:['4H'],timeout_ms:300});
+    assert.equal(r.unsafe,true);
+    assert.equal(r.restore.ok,false);
+    assert.equal(r.checked,0);
+    assert.deepEqual(r.failures.map(f=>f.attempts),[1,0]);
+    assert.deepEqual(mutations,['240']);
+    await assert.rejects(prepareChart('DEMO:C','4H',60,'all',100),/still pending/);
+    assert.equal(fake.c.symbol,'DEMO:B');
+  });
+
+  it('retains results after restore failure, clears the lock and reconnects for the next batch',async()=>{
+    let restoreCalls=0;
+    fake.stub=expr=>{
+      if (expr.includes('document.visibilityState') || expr.startsWith('[...document.querySelectorAll')) return false;
+      if (expr.includes('requestAnimationFrame')) return true;
+      if (expr.includes('function view(')) {
+        if (expr.includes('...["restore"')) {
+          restoreCalls++;
+          throw Error('simulated restore failure');
+        }
+        return {symbol:fake.c.symbol,resolution:fake.c.resolution};
+      }
+    };
+    const result=await withChart(true,async()=>({success:true,checked:1,failures:[],hits:[]}));
+    assert.equal(result.checked,1);
+    assert.equal(result.success,false);
+    assert.equal(result.restore.ok,false);
+    assert.equal(restoreCalls,1);
+    await withChart(true,async()=>({unsafe:true,success:false,failures:[],hits:[]}));
+    assert.equal(restoreCalls,1);
+    assert.equal((await readSwitchState()).symbol,fake.c.symbol);
+  });
+
+  it('bounds a standalone worker read and reports its last stage without another switch',async()=>{
+    fake.c.symbol='DEMO:B';
+    fake.c.resolution='60';
+    const chart=fake.context.window.TradingViewApi._activeChartWidgetWV.value();
+    let switches=0;
+    chart.setResolution=async()=>{ switches++; return true; };
+    await assert.rejects(readSignals('DEMO:B','4H',200),err=>
+      err.code==='READ_TIMEOUT' && err.diagnostics.stage==='timeframe' &&
+      err.diagnostics.actual.resolution==='60' && err.diagnostics.recovery==='ready');
+    assert.equal(switches,1);
+  });
+
+  it('runs a full monitor transaction, defers a lost study read and restores the original view once',async()=>{
+    const original = {symbol:fake.c.symbol,resolution:fake.c.resolution,latest:123,axes:[],
+      range:{from:1,to:123},spacing:1,offset:0};
+    const readings=[];
+    let restored=0, dropped=false;
+    fake.drop=expr=>{
+      if (!dropped && expr.includes('function inspectChart(')) return dropped=true;
+      return false;
+    };
+    fake.stub=expr=>{
+      if (expr.includes('document.visibilityState') || expr.startsWith('[...document.querySelectorAll')) return false;
+      if (expr.includes('requestAnimationFrame')) return true;
+      if (expr.includes('function view(')) {
+        if (expr.includes('...["restore"')) restored++;
+        return original;
+      }
+      if (expr.includes('function inspectChart(')) {
+        return {symbol:fake.c.symbol,resolution:fake.c.resolution,legend_resolution:fake.c.resolution,
+          ready:true,title_matches:true,last_bar_time:100,latest_visible:true};
+      }
+      if (expr.includes('function renderedSignals(')) {
+        readings.push([fake.c.symbol,fake.c.resolution]);
+        return [{time:100,closeTime:200,signals:['超卖'],confirmed:true}];
+      }
+    };
+    const symbols=['BINANCE:BTCUSDT.P','BINANCE:ETHUSDT.P'];
+    const data=await monitor({symbols,timeframes:['4H'],timeout_ms:1000});
+    assert.equal(data.success,true,JSON.stringify(data));
+    assert.equal(data.checked,2);
+    assert.equal(data.hits.length,2);
+    assert.deepEqual(data.attempts.map(a=>[a.symbol,a.status]),[
+      [symbols[0],'timeout'],[symbols[1],'ok'],[symbols[0],'ok']]);
+    assert.equal(data.attempts[0].stage,'studies');
+    assert.equal(data.attempts[0].recovery,'ready');
+    assert.deepEqual(readings,[symbols[1],symbols[1],symbols[0],symbols[0]].map(s=>[s,'240']));
+    assert.equal(restored,1);
+    assert.deepEqual([fake.c.symbol,fake.c.resolution],[original.symbol,original.resolution]);
   });
 
 });

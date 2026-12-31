@@ -2,6 +2,7 @@
  * Chart switching: start a symbol/timeframe change, then confirm it from the
  * chart's own state (never from the legend text).
  */
+import { check, context } from './deadline.js';
 import { evaluate } from './connection.js';
 
 const DEFAULT_TIMEOUT = 15000;
@@ -63,7 +64,7 @@ export function normalizeResolution(resolution) {
 
 /** Read the active chart's real state. Raw symbol and resolution are never rewritten. */
 export async function readSwitchState(requestedSymbol = null, switchId = null) {
-  return evaluate(`
+  const state = await evaluate(`
     (function() {
       function unwrap(v) { return v && typeof v === 'object' && typeof v.value === 'function' ? v.value() : v; }
       var chart = ${CHART_API};
@@ -80,15 +81,20 @@ export async function readSwitchState(requestedSymbol = null, switchId = null) {
         same_as_resolved: !!(requested && info && series.symbolSameAsResolved(requested)),
         loaded: !!info && !unwrap(series.symbolResolvingActive()) && series.isCompleted() === true
           && !series.isLoading() && !series.isFailed() && bars.size() > 0,
+        idle: !unwrap(series.symbolResolvingActive()) && !series.isLoading(),
         failed: series.isFailed(),
         invalid_symbol: series.isSymbolInvalid(),
         series_error: series.seriesErrorMessage() || null,
+        pending_switch: !!(slot && !slot.settled),
         settled: !!(mine && mine.settled),
         refused: !!(mine && mine.settled && mine.result === false),
         call_error: mine ? mine.error : null,
       };
     })()
-  `);
+  `,{},true);
+  const scope = context();
+  if (scope) scope.actual = {symbol:state.symbol,resolution:state.resolution};
+  return state;
 }
 
 let switchCounter = 0;
@@ -97,6 +103,8 @@ let switchCounter = 0;
 export async function startSwitch(method, value) {
   if (method !== 'setSymbol' && method !== 'setResolution') throw new Error(`Unsupported switch: ${method}`);
   const id = `${process.pid}-${Date.now()}-${++switchCounter}`;
+  const scope = context();
+  if (scope) scope.switchId = id;
   await evaluate(`
     (function() {
       var slot = ${SWITCH_SLOT} = { id: ${JSON.stringify(id)}, settled: false, result: null, error: null };
@@ -139,15 +147,25 @@ export async function waitForChartReady(expectedSymbol = null, expectedTf = null
   });
 
   while (true) {
+    check();
+    const scope = context();
+    const remaining = timeout - (now()-start);
+    if (remaining<=0) break;
+    let timer;
     try {
-      state = await read(expectedSymbol, switchId);
+      const expired = new Promise((_,reject)=>{
+        timer = setTimeout(()=>reject(Error('Chart state did not respond')),remaining);
+        if (scope) timer.unref();
+      });
+      state = await Promise.race([read(expectedSymbol,switchId),expired]);
       readError = null;
     } catch (err) {
       state = null;
       readError = err;
-    }
+    } finally { clearTimeout(timer); }
 
-    if (state) {
+    check();
+    if (state && now()-start < timeout) {
       const settled = switchId === null || state.settled;
       const match = expectedSymbol ? matchSymbol(expectedSymbol, state) : 'exact';
       const tfOk = !expectedTf || normalizeResolution(expectedTf) === normalizeResolution(state.resolution);
@@ -180,13 +198,13 @@ export async function waitForChartReady(expectedSymbol = null, expectedTf = null
       }
     }
 
-    if (now() - start >= timeout) {
-      return finish(false, 'timeout', readError
-        ? `Timed out after ${timeout}ms; chart state unreadable: ${readError.message}`
-        : `Timed out after ${timeout}ms waiting for the chart to load`);
-    }
-    await sleep(POLL_INTERVAL);
+    const left = timeout - (now()-start);
+    if (left<=0) break;
+    await sleep(Math.min(POLL_INTERVAL,left));
   }
+  return finish(false, 'timeout', readError
+    ? `Timed out after ${timeout}ms; chart state unreadable: ${readError.message}`
+    : `Timed out after ${timeout}ms waiting for the chart to load`);
 }
 
 function switchResult(requested, wait) {

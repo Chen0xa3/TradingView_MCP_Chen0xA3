@@ -1,6 +1,8 @@
+import { attempt, readBatch } from './batch.js';
+import { context, phase } from './deadline.js';
 import { recordScan } from './health.js';
 import { evaluate } from './connection.js';
-import { prepareChart, withChart, checkFrame, repaint, checkTarget } from './look.js';
+import { prepareChart, withChart, checkFrame, repaint } from './look.js';
 
 const trend = ['顺势多', '顺势空', '回调', '反弹', '区间反弹', '区间回落', '潜在顶部', '潜在底部'];
 const secondary = ['二级超买', '二级超卖'];
@@ -90,12 +92,21 @@ export function renderedSignals(frame, names, levels) {
   });
 }
 
-export async function readSignals(symbol, timeframe, timeout) {
+// Standalone consumers also get a bounded read. The batch owns the only
+// retry queue, so a direct read does not secretly repeat a scan.
+export async function readSignals(symbol, timeframe, timeout = 25000) {
+  if (!context()?.attempt) {
+    const job = {symbol,timeframe,log:[]};
+    await attempt(job,readSignals,timeout);
+    if (!job.result) throw Object.assign(job.error,{unsafe:job.unsafe,diagnostics:job.log[0]});
+    return {...job.result,diagnostics:job.log[0]};
+  }
   const read = await prepareChart(symbol, timeframe, 60, 'all', timeout);
+  phase('verify');
   const before = await read();
   checkFrame(before);
   const take = () => evaluate('(' + renderedSignals.toString() + ')(...' +
-    JSON.stringify([before, trend, secondary]) + ')');
+    JSON.stringify([before, trend, secondary]) + ')',{},true);
   const first = await take();
   await repaint();
   const second = await take();
@@ -159,7 +170,7 @@ function describe(periods) {
     .map(({text, frames}) => frames.join('＋') + ' ' + text).join('｜');
 }
 
-export function brief({hits, failures, candles = []}) {
+export function brief({hits, failures, candles = [], restore, unsafe}) {
   const label = labels([...candles, ...hits, ...failures]);
   const groups = new Map();
   for (const {symbol, confirmed, signals, timeframe} of hits) {
@@ -205,40 +216,23 @@ export function brief({hits, failures, candles = []}) {
   add('📌 多周期信号 · 已收盘', compact(multiple, true));
   add('✅ 单周期信号 · 已收盘', compact(single));
   add('⚠️ 盘中未确认', compact(open));
-  add('⚠️ 读取失败', failures.map(f => '- ' + label(f.symbol) + ' ' + periodLabel(f.timeframe) + '｜读取失败'));
+  add('⚠️ 读取失败', failures.filter(f=>f.stage!=='skipped').map(f => '- ' + label(f.symbol) + ' ' + periodLabel(f.timeframe) + '｜读取失败'));
+  add('⚠️ 未扫描', failures.filter(f=>f.stage==='skipped').map(f => '- ' + label(f.symbol) + ' ' + periodLabel(f.timeframe)));
+  if (unsafe) sections.push('⚠️ 图表状态未确认，已停止切图。请检查当前图表。');
+  else if (restore?.ok===false) sections.push('⚠️ 原图表恢复未确认，请检查。');
   return sections.join('\n\n') || '无信号';
 }
 
-export async function scanSignals({symbols, timeframes, signal, timeout_ms = 25000}, read = readSignals) {
+export async function scanSignals(options, read = readSignals) {
   const start = Date.now();
-  const results = [], failures = [];
-  // Group by period to minimize resolution changes. Only restore once per scan.
-  for (const timeframe of new Set(timeframes)) {
-    for (const symbol of new Set(symbols)) {
-      signal?.throwIfAborted();
-      try {
-        let result;
-        try {
-          result = await read(symbol, timeframe, timeout_ms);
-        } catch (error) {
-          // A partially repainted frame or a moving price near ±40 needs a fresh pair.
-          if (!/Chart changed|Marker|Plot unavailable|Band line|Signals changing|Latest band|Previous band|Legend/.test(error.message)) throw error;
-          signal?.throwIfAborted();
-          result = await read(symbol, timeframe, timeout_ms);
-        }
-        checkTarget(result, symbol, timeframe);
-        results.push(result);
-      } catch (error) {
-        failures.push({symbol, timeframe, error: error.message});
-      }
-    }
-  }
+  const {results,failures,attempts,unsafe} = await readBatch(options,read);
   const hits = summarize(results);
   // Latest visible bar only. Do not infer the previous close across session gaps.
   const candles = results.map(({symbol, timeframe, rows: [latest]}) => ({
     symbol, timeframe, open_time: latest.time, close_time: latest.closeTime, confirmed: latest.confirmed,
   }));
-  return { success: failures.length === 0, checked: results.length, elapsed_ms: Date.now() - start, hits, failures, candles };
+  return { success: failures.length === 0, checked: results.length, elapsed_ms: Date.now() - start, hits, failures, candles, attempts,
+    ...(unsafe ? {unsafe:true,restore:{ok:false,error:'Chart state unsafe, restore skipped'}} : {}) };
 }
 
 export function monitor(options) {

@@ -1,6 +1,6 @@
 # TradingView_MCP_Chen0xA3
 
-**当前版本 [v1.2.1](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.2.1)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
+**当前版本 [v1.2.2](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.2.2)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
 
 让 Grok Bot 或其他 Agent 读取你已获授权的 TradingView 私人指标。扫描直接读取图表绘制的数据，日常无需截图或让大模型识图。
 
@@ -170,6 +170,14 @@ node TradingView_MCP_Chen0xA3.js --scan 1H --json
 ```
 
 JSON 中 `checked` 是成功读取的组合数，`failures` 单列失败，`hits` 是信号。`hits[].time` 是命中那根 K 线的**开始**时间。`candles` 提供每个成功组合末根 K 线的 `open_time`、`close_time`（Unix 秒）和 `confirmed`，没有信号也会返回。该末根可能仍在形成，不能把它的收盘时间套给上一根信号。
+
+### 单个标的卡住时如何处理？
+
+- 每个标的和周期按组合串行读取。一次尝试默认最多 25 秒，包含切换标的、切换周期、等待指标和双帧校验。切换后的图表就绪等待最多 15 秒，计入这 25 秒。每次失败另用至多 3 秒确认图表状态。批次准备和恢复原图各有独立的 25 秒上限。主机休眠或进程暂停会影响实际耗时。
+- 确认旧切换已结束且连续两次状态一致后，再继续其他组合。超时、图表重绘或信号不稳定等可恢复错误仅在本批末尾重试一次。重试读取当时的图表，不能用于补齐历史。成功组合不会重扫，错误周期绝不作为目标周期的信号。
+- 不能确认安全时停止切图并保留已读结果。`unsafe: true` 表示本批已中止，`failures` 中 `stage: "skipped"` 表示未扫描。若 `restore.ok` 为 false，先检查原图和浏览器状态，不要自动重跑全批或将失败报成无信号。
+- CLI 的 `--json` 与 MCP 的 `details: true` 返回 `attempts`，包含每次尝试的序号、开始时刻（Unix 毫秒）、耗时、阶段耗时、最后观测的标的和周期及恢复检查结果。以最终的 `checked`、`failures` 和 `hits` 汇总一次，不逐次推送。
+- 外部 Watch 若逐个调用，队尾只覆盖**单次调用**内的组合。优先按原计划将同一批组合一次传给 `monitor`。若原程序已有重试，JavaScript 的 `monitor` 和 `scanSignals` 可传 `retry: false` 只做第一轮。直接调用 `readSignals` 始终只尝试一次，成功结果或异常的 `diagnostics` 含阶段记录。外部调用方收到 `unsafe` 要停止后续切图。请先核实已安装版本、实际入口和外层超时，升级包不会重写外部程序。
 
 ## 判定与限制
 
