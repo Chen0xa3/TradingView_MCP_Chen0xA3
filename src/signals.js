@@ -1,3 +1,4 @@
+import { recordScan } from './health.js';
 import { evaluate } from './connection.js';
 import { prepareChart, withChart, checkFrame, repaint, checkTarget } from './look.js';
 
@@ -240,7 +241,11 @@ export async function scanSignals({symbols, timeframes, signal, timeout_ms = 250
   return { success: failures.length === 0, checked: results.length, elapsed_ms: Date.now() - start, hits, failures, candles };
 }
 
-export async function monitor(options) {
+export function monitor(options) {
+  return recordScan(options, runMonitor, process.env.TV_HEALTH_FILE);
+}
+
+async function runMonitor(options) {
   const start = Date.now();
   const result = await withChart(true, () => scanSignals(options));
   return {...result, elapsed_ms: Date.now() - start};

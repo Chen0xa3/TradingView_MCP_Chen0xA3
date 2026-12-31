@@ -95,6 +95,10 @@
 
 参考 TradingView 官方文档 [Time](https://www.tradingview.com/pine-script-docs/concepts/time/) 和 [Sessions](https://www.tradingview.com/pine-script-docs/concepts/sessions/)。
 
+### 如何发现漏扫？
+
+[可选的定时健康检查](./HEALTH.md)按计划时刻核对最近 48 轮完成记录，区分无信号、缺记录、超时和读取不完整。默认关闭，不会启动第二套扫描。整机停机期间的告警需要独立监控端。
+
 ### 云端能看见图表，为什么扫描器连不上？
 
 在运行扫描器的环境中执行 `npm run setup`（不加 `--open` 或 `--verify`），只检查当前连接和图表就绪状态，不切换品种。离线测试通过或云端浏览器已登录，均不能证明扫描器可访问同一浏览器。
