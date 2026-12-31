@@ -82,11 +82,12 @@ export async function scanOnce(config,dir,due,run=execute) {
   });
   let data;
   try { data = JSON.parse(output); } catch { return false; }
-  const {success,checked,hits,candles,failures} = data;
+  const {success,checked,hits,candles,failures,attempts,unsafe} = data;
   const complete = Boolean(ok && success && checked>0 && !failures.length);
   // Keep only the latest local result, never store raw exception text.
-  save(join(dir,'latest.json'),{due,at:Date.now(),complete,checked,hits,candles,
-    failures:failures.map(({symbol,timeframe})=>({symbol,timeframe})),brief:brief(data)});
+  save(join(dir,'latest.json'),{due,at:Date.now(),complete,checked,hits,candles,attempts,unsafe,
+    restore:data.restore && {ok:data.restore.ok},
+    failures:failures.map(({symbol,timeframe,stage,attempts})=>({symbol,timeframe,stage,attempts})),brief:brief(data)});
   return complete;
 }
 
