@@ -1,0 +1,8 @@
+{
+  "symbols": [
+    "BINANCE:BTCUSDT.P",
+    "BINANCE:ETHUSDT.P",
+    "BINANCE:SOLUSDT.P"
+  ],
+  "timeframes": ["1H", "4H"]
+}
