@@ -1,24 +1,28 @@
 import { parseArgs } from 'node:util';
 import { join } from 'node:path';
 import { port } from './src/connection.js';
-import { directory,entry,manage,plan } from './src/service.js';
+import { directory,doctor,entry,foreground,manage,plan } from './src/service.js';
 import { load,supervise } from './src/watch.js';
 
-const usage = 'npm run watch -- status | disable | enable --every 60 [--offset 0] [--open] [--notify /path] | enable --worker /path --next-only [--notify /path]';
+const usage = 'npm run watch -- doctor | status | disable | enable --every 60 [--offset 0] [--open] [--notify /path] | enable --worker /path --next-only [--notify /path] | run --worker /path --next-only [--notify /path]';
 const [action,...args] = process.argv.slice(2);
 try {
-  if (action==='serve') {
+  if (action==='doctor' && !args.length) {
+    console.log(JSON.stringify(doctor(port())));
+  } else if (action==='serve') {
     process.env.TV_CDP_PORT = args[0];
     const dir = directory(port());
     const config = load(join(dir,'plan.json'));
     if (config.entry!==entry || config.port!==port()) throw Error();
     await supervise(config,dir);
-  } else if (action==='enable') {
+  } else if (action==='enable' || action==='run') {
     const {values} = parseArgs({args,options:{
       every:{type:'string'},offset:{type:'string'},open:{type:'boolean'},worker:{type:'string'},
       'next-only':{type:'boolean'},notify:{type:'string'},
     }});
-    console.log(manage(action,plan(values,port())));
+    const config = plan(values,port());
+    if (action==='run') await foreground(config);
+    else console.log(manage(action,config));
   } else if (['status','disable'].includes(action) && !args.length) {
     console.log(JSON.stringify(manage(action,{port:port()})));
   } else {

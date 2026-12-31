@@ -27,6 +27,29 @@ export function bootId() {
   return boot;
 }
 const held = new Set();
+function peers(dir, mine) {
+  const boot = bootId();
+  let entries;
+  try { entries = readdirSync(dir); }
+  catch (err) { if (err.code==='ENOENT' && !mine) return false; throw err; }
+  for (const filename of entries) {
+    if (filename === mine) continue;
+    const id = filename.match(/^([1-9]\d*)_(unknown|[a-f0-9-]{36})_[a-f0-9-]+$/);
+    if (!id) throw Error('Unexpected lock entry');
+    const sameBoot = id[2]===boot || id[2]==='unknown' || boot==='unknown';
+    if (sameBoot && alive(Number(id[1]))) return true;
+    if (mine) {
+      try { unlinkSync(join(dir, filename)); }
+      catch (err) { if (err.code !== 'ENOENT') throw err; }
+    }
+  }
+  return false;
+}
+
+export function occupied(name, root = home()) {
+  return peers(join(root,name));
+}
+
 export function claim(name, root = home()) {
   const dir = join(root, name);
   if (held.has(dir)) throw Error('Another operation is running');
@@ -40,15 +63,7 @@ export function claim(name, root = home()) {
   writeFileSync(mine, '', {flag:'wx',mode:0o600});
   held.add(dir);
   try {
-    for (const filename of readdirSync(dir)) {
-      if (filename === key) continue;
-      const id = filename.match(/^([1-9]\d*)_(unknown|[a-f0-9-]{36})_[a-f0-9-]+$/);
-      if (!id) throw Error('Unexpected lock entry');
-      const sameBoot = id[2]===boot || boot==='unknown' || id[2]==='unknown';
-      if (sameBoot && alive(Number(id[1]))) throw Error('Another operation is running. Run sequentially.');
-      try { unlinkSync(join(dir, filename)); }
-      catch (err) { if (err.code !== 'ENOENT') throw err; }
-    }
+    if (peers(dir,key)) throw Error('Another operation is running. Run sequentially.');
     return release;
   } catch (err) { release(); throw err; }
 }

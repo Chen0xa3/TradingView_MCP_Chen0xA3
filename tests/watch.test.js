@@ -7,7 +7,7 @@ import { spawn,spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { claim } from '../src/guard.js';
-import { entry,manage,manager,plan,service } from '../src/service.js';
+import { doctor,entry,foreground,manage,manager,plan,service } from '../src/service.js';
 import { coverage,execute,incident,load,nextSlot,notify,save,scanOnce,tick } from '../src/watch.js';
 
 const temp=t=>{
@@ -202,4 +202,67 @@ test('scheduled checks show overnight gaps and never treat a corrupt log as clea
   assert.equal(coverage(dir,state,iso('06:24')).issues.length,5);
   writeFileSync(join(dir,'scan.log'),'broken');
   assert.equal(coverage(dir,state,iso('06:24')).status,'unknown');
+});
+
+test('refuse foreground launch on an existing service or unsupported scan plan',async t=>{
+  const dir=temp(t), unit=service(12345,'darwin',dir);
+  const ctl={available:()=>false};
+  await assert.rejects(foreground(config,dir,unit,ctl),/常驻/);
+  save(join(dir,'plan.json'),config);
+  await assert.rejects(foreground({worker:process.execPath,port:12345},dir,unit,ctl),/已有服务/);
+  assert.deepEqual(load(join(dir,'plan.json')),config);
+  assert.equal(existsSync(join(dir,'worker.json')),false);
+});
+
+test('platform foreground host needs no user service, prevents a second owner and forwards stop',
+  {timeout:15000,skip:process.platform==='win32'},async t=>{
+    const dir=temp(t), worker=join(dir,'watch'), path=join(dir,'.tradingview-mcp-chen0xa3','watch-12345');
+    const env={HOME:dir,TV_CDP_PORT:'12345',PATH:dir,XDG_CONFIG_HOME:dir};
+    const args=[entry,'run','--worker',worker,'--next-only'];
+    writeFileSync(worker,'#!'+process.execPath+'\n'+
+      "require('node:fs').appendFileSync('started',process.env.TV_SKIP_BACKFILL);setInterval(()=>{},1000);",
+      {mode:0o700});
+    const child=spawn(process.execPath,args,{env});
+    const exit=once(child,'exit');
+    t.after(()=>{ if (child.exitCode===null && !child.signalCode) child.kill('SIGTERM'); });
+    for(let i=0;i<100 && !existsSync(join(dir,'started'));i++) await sleep(50);
+    const status=()=>JSON.parse(spawnSync(process.execPath,[entry,'status'],{env,encoding:'utf8',timeout:3000}).stdout);
+    const current=status();
+    assert.equal(current.managerAvailable,false);
+    assert.equal(current.installed,false);
+    assert.equal(current.supervisorPresent,true);
+    assert.equal(current.lastState.launch,'foreground');
+    assert.equal(current.lastState.result,'worker_running');
+    assert.equal(existsSync(join(path,'plan.json')),false);
+    const second=spawnSync(process.execPath,args,{env,encoding:'utf8',timeout:3000});
+    assert.equal(second.status,1);
+    assert.match(second.stderr,/已有守护/);
+    assert.equal(readFileSync(join(dir,'started'),'utf8'),'1');
+    child.kill('SIGINT');
+    assert.deepEqual(await exit,[0,null]);
+    assert.equal(status().supervisorPresent,false);
+    assert.equal(load(join(path,'status.json')).result,'stopped');
+    assert.equal(load(join(path,'worker.json')).pid,undefined);
+  });
+
+
+test('doctor is read-only and leaves external schedules and delivery unverified',t=>{
+  const dir=temp(t);
+  const probe=spawnSync(process.execPath,[entry,'doctor'],{
+    env:{HOME:dir,TV_CDP_PORT:'12345',PATH:dir,XDG_CONFIG_HOME:dir,DISPLAY:'PRIVATE'},
+    encoding:'utf8',timeout:3000,
+  });
+  assert.equal(probe.status,0);
+  const report=JSON.parse(probe.stdout);
+  assert.equal(report.managerAvailable,false);
+  assert.equal(report.externalWatch,'unknown');
+  assert.equal(report.restartAfterReboot,'unverified');
+  assert.equal(report.chatDelivery,'unverified');
+  assert.doesNotMatch(probe.stdout,/PRIVATE/);
+  assert.equal(existsSync(join(dir,'.tradingview-mcp-chen0xa3')),false);
+  const calls=[];
+  const linux=doctor(12345,'linux',(...args)=>{calls.push(args);return args[0]==='pgrep';});
+  assert.equal(linux.cronDaemonHint,'detected');
+  assert.equal(linux.unitActive,null);
+  assert.deepEqual(calls,[['systemctl','--user','show','--property=Version'],['pgrep','-x','cron|crond']]);
 });
