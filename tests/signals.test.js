@@ -113,32 +113,38 @@ function report(results, failures = [], candles = []) {
   return text.replaceAll('  \n', '\n');
 }
 
-test('compact brief merges tickers without repeating featured or provisional hits', () => {
-  const btc = 'OKX:BTCUSDT.P', eth = 'BINANCE:ETHUSDT.P', sol = 'BINANCE:SOLUSDT.P';
+test('one brief for all three periods, grouped by complete signal pattern and confirmation', () => {
+  const btc = 'OKX:BTCUSDT.P', eth = 'BINANCE:ETHUSDT.P';
   assert.equal(report([
-    result(btc,'4H',['回调','超买']),
-    result(btc,'1H',['超买']),
-    result(eth,'4H',['超卖']),
-    result(eth,'1H',['超卖']),
-    result(sol,'1H',['顺势多']),
-    result('X:ABC','1H',['超卖']),
-    result('X:XYZ','1H',['超卖']),
-    result('X:PRE','D',['超买']),
-    ...[btc,eth,sol].flatMap(s=>['4H','1H'].map(t=>result(s,t,['超买'],false))),
-    result(sol,'D',['超买'],false),
-    result('X:ABC','1H',['超买'],false),
+    result('HYPE','1H',['顶背离','超买']),
+    result('MSFT','1H',['顺势多']),
+    ...['MU','NVDA','SPCX','META','NFLX','INTC'].map(s => result(s,'1H',['超卖'])),
+    ...[btc,eth,'ZEC'].map(s => result(s,'1H',['超买'])),
+    ...[btc,eth].map(s => result(s,'4H',['回调','超买'])),
+    result('MU','4H',['超卖']),
+    ...['SOL','BNB'].map(s => result(s,'4H',['回调'])),
+    result('ZEC','4H',['超买']),
+    result('AAPL','D',['超买']),
+    ...[btc,eth,'ZEC'].flatMap(s => ['4H','1H'].map(t => result(s,t,['超买'],false))),
+    result('ZEC','D',['超买'],false),
+    result('HYPE','1H',['超买'],false),
   ]), [
+    '📡 **全市场扫盘**','',
     '**🔥 重点信号 · 已收盘**','',
-    '**BTC**　1H 超买｜4H 回调＋超买',
-    '**ETH**　1H＋4H 超卖','',
-    '**✅ 已收盘**','',
-    '🟢 1H 顺势多｜SOL',
-    '🟢 1H 超卖｜ABC · XYZ',
-    '🔴 1D 超买｜PRE','',
+    '🔴 **HYPE**　1H 顶背离＋超买',
+    '🔴 **BTC · ETH**　4H 回调＋超买｜1H 超买','',
+    '**📌 多周期信号 · 已收盘**','',
+    '🔴 **ZEC**　1H＋4H 超买',
+    '🟢 **MU**　1H＋4H 超卖','',
+    '**✅ 单周期信号 · 已收盘**','',
+    '🟢 1H 顺势多｜MSFT',
+    '🟢 1H 超卖｜NVDA · SPCX · META · NFLX · INTC',
+    '🔴 4H 回调｜SOL · BNB',
+    '🔴 1D 超买｜AAPL','',
     '**⚠️ 盘中未确认**','',
-    '🔴 1H＋4H＋1D 超买｜**SOL**',
-    '🔴 1H＋4H 超买｜**BTC · ETH**',
-    '🔴 1H 超买｜ABC',
+    '🔴 1H＋4H＋1D 超买｜ZEC',
+    '🔴 1H＋4H 超买｜BTC · ETH',
+    '🔴 1H 超买｜HYPE',
   ].join('\n'));
 });
 
@@ -149,12 +155,13 @@ test('opposing signals stay separate and open stacks never appear as confirmed',
     result('X','D',['超卖'],false),
     result('Y','4H',['顶背离','超买'],false),
   ]), [
-    '**✅ 已收盘**','',
+    '📡 **全市场扫盘**','',
+    '**✅ 单周期信号 · 已收盘**','',
     '🟢 1H 顺势多｜X',
     '🔴 1H 超买｜X','',
     '**⚠️ 盘中未确认**','',
-    '🟢 4H＋1D 超卖｜**X**',
-    '🔴 4H 顶背离＋超买｜**Y**',
+    '🟢 4H＋1D 超卖｜X',
+    '🔴 4H 顶背离＋超买｜Y',
   ].join('\n'));
 });
 
@@ -163,16 +170,16 @@ test('preserve full identity for colliding spot, perpetual and quiet feeds', () 
   assert.equal(report([
     result(spot,'1H',['超买']),
     result(perp,'4H',['超买']),
-  ]), '**✅ 已收盘**\n\n🔴 1H 超买｜BINANCE:BTCUSDT\n🔴 4H 超买｜BINANCE:BTCUSDT.P');
+  ]), '📡 **全市场扫盘**\n\n**✅ 单周期信号 · 已收盘**\n\n🔴 1H 超买｜BINANCE:BTCUSDT\n🔴 4H 超买｜BINANCE:BTCUSDT.P');
   assert.equal(report([result(perp,'1H',['超卖'])],[],[{symbol:'OKX:BTCUSDT.P'}]),
-    '**✅ 已收盘**\n\n🟢 1H 超卖｜BINANCE:BTCUSDT.P');
+    '📡 **全市场扫盘**\n\n**✅ 单周期信号 · 已收盘**\n\n🟢 1H 超卖｜BINANCE:BTCUSDT.P');
   assert.equal(report([result('A:XYZ','1H',['超卖'])],[{symbol:'B:XYZ',timeframe:'D'}]),
-    '**✅ 已收盘**\n\n🟢 1H 超卖｜A:XYZ\n\n**⚠️ 读取失败**\n\n- B:XYZ 1D｜读取失败');
+    '📡 **全市场扫盘**\n\n**✅ 单周期信号 · 已收盘**\n\n🟢 1H 超卖｜A:XYZ\n\n**⚠️ 读取失败**\n\n- B:XYZ 1D｜读取失败');
 });
 
-test('confirmed triple stacks come first, with no empty headings or repeated signals', () => {
+test('a single-candle stack takes priority over three aligned periods', () => {
   assert.equal(report([
     result('OANDA:XAUUSD','1H',['顶背离','超买']),
     ...['D','4H','1H'].map(t => result('X:AAA',t,['超买'])),
-  ]), '**🔥 重点信号 · 已收盘**\n\n**AAA**　1H＋4H＋1D 超买\n**XAUUSD**　1H 顶背离＋超买');
+  ]), '📡 **全市场扫盘**\n\n**🔥 重点信号 · 已收盘**\n\n🔴 **XAUUSD**　1H 顶背离＋超买\n\n**📌 多周期信号 · 已收盘**\n\n🔴 **AAA**　1H＋4H＋1D 超买');
 });

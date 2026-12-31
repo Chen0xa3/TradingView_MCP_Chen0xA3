@@ -150,10 +150,12 @@ function describe(periods) {
     const signals = periods.get(period);
     if (!signals) continue;
     const key = [...signals].sort().join('＋');
-    if (!parts.has(key)) parts.set(key, {text: signals.join('＋'), frames: []});
+    if (!parts.has(key)) parts.set(key, {text: signals.join('＋'), signalCount: signals.length, frames: []});
     parts.get(key).frames.push(periodLabel(period));
   }
-  return [...parts.values()].map(({text, frames}) => frames.join('＋') + ' ' + text).join('｜');
+  return [...parts.values()]
+    .sort((a, b) => b.signalCount - a.signalCount)
+    .map(({text, frames}) => frames.join('＋') + ' ' + text).join('｜');
 }
 
 export function brief({hits, failures, candles = []}) {
@@ -169,36 +171,38 @@ export function brief({hits, failures, candles = []}) {
     }
   }
 
-  const featured = [], closed = new Map(), open = new Map();
+  const featured = new Map(), multiple = new Map(), single = new Map(), open = new Map();
   for (const {symbol, confirmed, side, periods} of groups.values()) {
-    const count = [...periods.values()].reduce((sum, signals) => sum + signals.length, 0);
+    const stacked = [...periods.values()].some(signals => signals.length > 1);
+    const target = !confirmed ? open : stacked ? featured : periods.size > 1 ? multiple : single;
     const text = describe(periods);
-    const first = periodOrder.findIndex(t => periods.has(t));
-    if (confirmed && count > 1) {
-      featured.push({count, frames: periods.size, line: '**' + label(symbol) + '**　' + text});
-      continue;
+    if (!target.has(text)) {
+      const first = periodOrder.findIndex(t => stacked ? periods.get(t)?.length > 1 : periods.has(t));
+      target.set(text, {text, side, first, frames: periods.size, stacked, names: []});
     }
-    const target = confirmed ? closed : open;
-    if (!target.has(text)) target.set(text, {text, side, first, frames: periods.size, count, names: []});
     target.get(text).names.push(label(symbol));
   }
 
-  // Keep provisional stacks under their own heading, even when three periods align.
-  function compact(rows) {
-    return [...rows.values()].sort((a,b) => b.frames - a.frames || b.count - a.count ||
-      a.first - b.first || a.side - b.side || b.text.includes('顺势') - a.text.includes('顺势'))
-      .map(({side, text, names, count}) => {
-        const list = names.join(' · ');
-        return (side === 0 ? '🟢 ' : '🔴 ') + text + '｜' + (count > 1 ? '**' + list + '**' : list);
-      });
-  }
   const sections = [];
   function add(title, lines) {
     if (lines.length) sections.push('**' + title + '**\n\n' + lines.join('  \n'));
   }
-  featured.sort((a,b) => Number(b.frames === 3) - Number(a.frames === 3) || b.count - a.count);
-  add('🔥 重点信号 · 已收盘', featured.map(row => row.line));
-  add('✅ 已收盘', compact(closed));
+  function compact(rows, namesFirst = false) {
+    const compare = (a, b) => {
+      if (rows === featured) return a.first - b.first;
+      if (rows === multiple) return b.frames - a.frames || b.side - a.side;
+      return b.frames - a.frames || Number(b.stacked) - Number(a.stacked) ||
+          a.first - b.first || a.side - b.side || b.text.includes('顺势') - a.text.includes('顺势');
+    };
+    return [...rows.values()].sort(compare).map(({side, text, names}) => {
+      const list = names.join(' · ');
+      return (side === 0 ? '🟢 ' : '🔴 ') + (namesFirst ? '**' + list + '**　' + text : text + '｜' + list);
+    });
+  }
+  if (hits.length) sections.push('📡 **全市场扫盘**');
+  add('🔥 重点信号 · 已收盘', compact(featured, true));
+  add('📌 多周期信号 · 已收盘', compact(multiple, true));
+  add('✅ 单周期信号 · 已收盘', compact(single));
   add('⚠️ 盘中未确认', compact(open));
   add('⚠️ 读取失败', failures.map(f => '- ' + label(f.symbol) + ' ' + periodLabel(f.timeframe) + '｜读取失败'));
   return sections.join('\n\n') || '无信号';

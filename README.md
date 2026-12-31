@@ -1,6 +1,6 @@
 # TradingView_MCP_Chen0xA3
 
-**当前版本 [v1.1.2](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.1.2)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
+**当前版本 [v1.1.3](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.1.3)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
 
 让 Grok Bot 或其他 Agent 读取你已获授权的 TradingView 私人指标。扫描直接读取图表绘制的数据，日常无需截图或让大模型识图。
 
@@ -38,21 +38,34 @@
 
 ### 默认简报示例（模拟）
 
+📡 **全市场扫盘**
+
 **🔥 重点信号 · 已收盘**
 
-**BTC**　1H 超买｜4H 回调＋超买<br>
-**ETH**　1H＋4H 超卖
+🔴 **HYPE**　1H 顶背离＋超买<br>
+🔴 **BTC · ETH**　4H 回调＋超买｜1H 超买
 
-**✅ 已收盘**
+**📌 多周期信号 · 已收盘**
 
-🟢 1H 顺势多｜SOL
+🔴 **ZEC**　1H＋4H 超买<br>
+🟢 **MU**　1H＋4H 超卖
+
+**✅ 单周期信号 · 已收盘**
+
+🟢 1H 顺势多｜MSFT<br>
+🟢 1H 超卖｜NVDA · SPCX · META · NFLX · INTC<br>
+🔴 4H 回调｜SOL · BNB<br>
+🔴 1D 超买｜AAPL
 
 **⚠️ 盘中未确认**
 
-🔴 1H＋4H 超买｜**BTC · ETH**<br>
-🔴 1H 超买｜SOL
+🔴 1H＋4H＋1D 超买｜ZEC<br>
+🔴 1H＋4H 超买｜BTC · ETH<br>
+🔴 1H 超买｜HYPE
 
-- 重点区每个标的的同向信号合到一行。其余已收盘信号按周期、信号合并。盘中叠加在未确认区优先显示，标的加粗。空组省略，读取失败单列。
+- 每轮只汇总本轮扫描的品种和周期。示例包括日线，默认扫描周期仍为 1H 和 4H。
+- 同一根已收盘 K 线有多个同向信号时列入重点，先写叠加周期，再写其他同向周期。只有跨周期同向时列入多周期区，其余已收盘信号按周期和信号合并。相同组合的标的合写，反向信号分开。
+- 盘中信号单列，周期较多的组合在前。空组省略，读取失败单列。
 - 🟢 表示顺势多、超卖等多向信号，🔴 表示顺势空、超买等空向信号。颜色仅用于分类。
 - 简报将 `OKX:BTCUSDT.P` 显示为 `BTC`。同一轮中若多个品种缩写相同（例如 BTC 现货与永续），保留完整代码以便区分。自选清单与 JSON 仍使用完整代码。
 
@@ -81,6 +94,14 @@
 - 想按收盘提醒，请让 Agent 根据实际 K 线边界调度。想每小时看一次 4H 盘中信号，就每小时同时扫 1H 和 4H。
 
 参考 TradingView 官方文档 [Time](https://www.tradingview.com/pine-script-docs/concepts/time/) 和 [Sessions](https://www.tradingview.com/pine-script-docs/concepts/sessions/)。
+
+### 云端能看见图表，为什么扫描器连不上？
+
+在运行扫描器的环境中执行 `npm run setup`（不加 `--open` 或 `--verify`），只检查当前连接和图表就绪状态，不切换品种。离线测试通过或云端浏览器已登录，均不能证明扫描器可访问同一浏览器。
+
+- 提示未连接时，核对扫描器和专用 Chrome 是否能访问同一台机器的回环接口，确认扫描器的 `TV_CDP_PORT` 与浏览器调试端口一致（默认 9222）。托管浏览器可能只提供界面操作，未开放本地 CDP 连接。
+- 已连接但找不到图表时，检查专用 Chrome 里是否打开了 TradingView 的完整图表页。图表就绪后再验证指标。
+- 不要公开调试端口或复制 Cookie。专用 Chrome 的启动步骤见下方安装说明。
 
 ## 如何确认版本
 
@@ -135,7 +156,7 @@ JSON 中 `checked` 是成功读取的组合数，`failures` 单列失败，`hits
 ## 判定与限制
 
 - 读取前核对品种、周期、两项指标与 K 线时间，比较连续两帧。主图按标记所在 K 线读取，副图按未取整的阶梯线数值判断 ≤ −40 超卖、≥ +40 超买，结合标签识别底背离和顶背离。
-- 最新已收盘与当前盘中分别报告。🔥 表示已收盘的同根同向叠加，或已收盘的多个周期同向。同一图表串行调用，扫描时避免手动切图。定时、去重、推送由外部 Agent 或调度器负责。
+- 最新已收盘与当前盘中分别报告。🔥 表示已收盘的同根同向叠加，📌 表示其他已收盘的跨周期同向信号。同一图表串行调用，扫描时避免手动切图。定时、去重、推送由外部 Agent 或调度器负责。
 - 项目依赖 TradingView 图表内部结构，版本、图例语言和账号权限变化可能导致读取失败。失败不能当作无信号。项目不提供指标源码、账号或授权，与 TradingView 无官方关联。
 
 [MIT 许可证](./LICENSE)

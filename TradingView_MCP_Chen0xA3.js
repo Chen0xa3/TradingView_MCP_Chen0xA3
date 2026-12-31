@@ -15,10 +15,10 @@ function jsonResult(data, isError = false) {
 
 async function startServer() {
   const server = new McpServer({ name, version }, {
-    instructions: '盯盘调用 scan_signals，所有周期都报单信号和叠加信号，原样转发精简简报，不加任务名、来源或分析。仅在需要核对画面时调用 chart_look。请串行调用。',
+    instructions: '盯盘调用 scan_signals，同一批标的的周期一次传入，所有周期都报单信号和叠加信号。每轮只转发一份合并简报，不按周期拆分，不加任务名、来源或分析。仅在需要核对画面时调用 chart_look。请串行调用。',
   });
   registerLookTool(server);
-  server.tool('scan_signals', '读取百万Eric 1012 信号。已收盘叠加置顶，单信号合并，盘中单列。默认优先读取 config.local.json，其次读取 config.json。', {
+  server.tool('scan_signals', '读取百万Eric 1012 信号。按已收盘重点、多周期、单周期和盘中未确认分组。默认优先读取 config.local.json，其次读取 config.json。', {
     symbols: symbols.optional(),
     timeframes: timeframes.optional(),
     details: z.boolean().optional().describe('返回含 K 线时间、耗时与错误信息的 JSON'),
