@@ -3,8 +3,8 @@ import { join, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { claim, home } from './guard.js';
-import { load } from './watch.js';
+import { claim, home, occupied } from './guard.js';
+import { load, supervise } from './watch.js';
 
 export const entry = fileURLToPath(new URL('../watch.js',import.meta.url));
 export const directory = port => join(home(),'watch-'+port);
@@ -86,20 +86,68 @@ export function manager(unit,run=system) {
   };
 }
 
+// Report capability hints only. Never enumerate jobs, inspect command lines,
+// or assume a desktop/session persists after a platform reboot.
+export function doctor(port, platform=process.platform, probe=system) {
+  const supported = platform==='linux' || platform==='darwin';
+  const unit = supported && service(port,platform);
+  const ctl = supported && manager(unit,probe);
+  const dir = directory(port);
+  const available = Boolean(ctl && ctl.available());
+  const managerType = platform==='linux' ? 'systemd-user' : platform==='darwin' ? 'launchd-gui' : null;
+  const binary = platform==='linux' ? 'systemctl' : 'launchctl';
+  const executableFound = supported && (available || (process.env.PATH || '').split(':')
+    .filter(isAbsolute).some(path=>{
+      try { executable(join(path,binary)); return true; } catch { return false; }
+    }));
+  return {
+    platform,port,managerType,managerAvailable:available,
+    managerCheck:available ? 'reachable' : !supported ? 'unsupported' :
+      executableFound ? 'unreachable' : 'not_found_in_path',
+    packagePlan:existsSync(join(dir,'plan.json')),
+    unitFile:Boolean(unit && existsSync(unit.file)),
+    unitActive:available ? ctl.active() : null,
+    unitEnabled:available ? ctl.enabled() : null,
+    supervisorPresent:occupied('owner',dir),chartBusy:occupied('chart-'+port),
+    desktopSessionHint:Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY),
+    cronDaemonHint:platform==='linux' && probe('pgrep','-x','cron|crond') ? 'detected' : 'unknown',
+    externalWatch:'unknown',restartAfterReboot:'unverified',chatDelivery:'unverified',
+  };
+}
+
+// Run in a platform-owned foreground task. Never register a service or
+// detach. Hold the installation lock until the supervisor has claimed owner.
+export async function foreground(config,dir=directory(config.port),unit=service(config.port),ctl=manager(unit)) {
+  if (!config.worker) throw Error('run 仅用于已有常驻 Watch');
+  const unlock = claim('install',dir);
+  let running;
+  try {
+    if (existsSync(join(dir,'plan.json')) || existsSync(unit.file) ||
+        (ctl.available() && (ctl.active() || ctl.enabled())))
+      throw Error('已有服务，保留原计划，不启动前台守护');
+    if (occupied('owner',dir) || occupied('chart-'+config.port))
+      throw Error('已有守护或正在操作图表，未启动');
+    running = supervise({...config,foreground:true},dir);
+  } finally { unlock(); }
+  await running;
+}
+
 export function manage(action,config,dir=directory(config.port),unit=service(config.port),ctl=manager(unit)) {
   const file = join(dir,'plan.json');
   const matches = ()=>existsSync(unit.file) && readFileSync(unit.file,'utf8')===unit.content;
   let installed = existsSync(file);
   if (action==='status') return {
+    supervisorPresent:occupied('owner',dir),chartBusy:occupied('chart-'+config.port),
     installed,registered:matches(),managerAvailable:ctl.available(),active:ctl.active(),enabled:ctl.enabled(),
     mode:installed ? load(file).worker ? 'worker' : 'interval' : null,
     lastState:load(join(dir,'status.json')),alerts:load(join(dir,'alerts.json')),
   };
-  if (!ctl.available()) throw Error('无法访问当前用户的服务管理器，未执行操作。请核对图形登录会话或 systemd --user');
+  if (!ctl.available()) throw Error('无法访问当前用户的服务管理器，未执行操作。请保留原任务。若平台支持常驻前台程序，先核对 HEALTH.md 的 run 模式');
   if (!['enable','disable'].includes(action)) throw Error('Invalid action');
   const unlock = claim('install',dir);
   try {
     installed = existsSync(file);
+    if (!installed && occupied('owner',dir)) throw Error('已有前台守护，请通过原任务管理，未修改系统服务');
     if (installed && (!matches() || load(file).entry!==entry))
       throw Error('已有不同安装或服务文件异常，请从原安装核对，不自动覆盖');
     if (action==='disable') {

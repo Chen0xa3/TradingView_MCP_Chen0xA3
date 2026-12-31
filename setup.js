@@ -68,7 +68,7 @@ async function setup() {
   const schedule = values.every !== undefined ? plan(values,port()) : null;
   if (schedule) {
     const existing = manage('status',schedule);
-    if (existing.installed || existing.registered || existing.active || existing.enabled)
+    if (existing.supervisorPresent || existing.chartBusy || existing.installed || existing.registered || existing.active || existing.enabled)
       throw Error('已有服务，请先核对 watch status，不重复验收或修改计划');
     if (!existing.managerAvailable) throw Error('用户服务管理器不可用，未启用定时。可单独使用 --verify 试扫');
   }

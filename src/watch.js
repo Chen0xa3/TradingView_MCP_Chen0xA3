@@ -135,6 +135,7 @@ export async function supervise(config,dir) {
     const started = Date.now();
     const rapid = started-prev.started < 5*minute ? (prev.rapid || 0)+1 : 0;
     const state = {pid:process.pid,started,rapid,lastClaim:prev.lastClaim,
+      launch:config.foreground?'foreground':'service',
       failures:prev.failures || 0,nextCheck:0};
     const commit = ()=>save(status,{...state,at:Date.now()});
     const alert = (kind,failed)=>incident(dir,kind,failed,event=>notify(config,event));
@@ -163,6 +164,7 @@ export async function supervise(config,dir) {
         let stopping = false;
         const forward = ()=>{ stopping = true; child?.kill('SIGTERM'); };
         process.once('SIGTERM',forward);
+        process.once('SIGINT',forward);
         const running = execute(config.worker,[],{
           cwd:dirname(config.worker),env:{...process.env,TV_CDP_PORT:String(config.port),TV_SKIP_BACKFILL:'1'},
           onStart:p=>{
@@ -182,7 +184,13 @@ export async function supervise(config,dir) {
         await running;
         clearTimeout(stable);
         process.removeListener('SIGTERM',forward);
-        if (stopping) return;
+        process.removeListener('SIGINT',forward);
+        if (stopping) {
+          save(childFile,{failures:0});
+          state.result='stopped';
+          commit();
+          return;
+        }
         failures = Date.now()-start >= 5*minute ? 1 : failures+1;
         save(childFile,{failures});
         state.result = 'restart_wait';

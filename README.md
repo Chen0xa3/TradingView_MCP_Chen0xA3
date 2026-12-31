@@ -1,6 +1,6 @@
 # TradingView_MCP_Chen0xA3
 
-**当前版本 [v1.2.0](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.2.0)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
+**当前版本 [v1.2.1](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.2.1)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
 
 让 Grok Bot 或其他 Agent 读取你已获授权的 TradingView 私人指标。扫描直接读取图表绘制的数据，日常无需截图或让大模型识图。
 
@@ -96,6 +96,8 @@
 参考 TradingView 官方文档 [Time](https://www.tradingview.com/pine-script-docs/concepts/time/) 和 [Sessions](https://www.tradingview.com/pine-script-docs/concepts/sessions/)。
 
 ### 电脑重启或扫描程序退出怎么办？
+
+**已经在扫或看见「无法访问当前用户的服务管理器」时，先保留旧任务。** 在实际运行环境执行 `node watch.js doctor` 只读检查。分市场排程和聊天推送继续由原 Watch 负责。无用户服务但允许常驻任务的平台可用[前台守护](./HEALTH.md#没有用户服务时只守护原-watch)。整机重启后还需平台启动入口。
 
 在支持用户服务的环境，首次安装时可用一条命令完成验收、定时和自动恢复。以下示例按 UTC 整点后约 10 秒扫描已选全部周期。仅在用户要求定时且没有现有调度器时使用。
 
