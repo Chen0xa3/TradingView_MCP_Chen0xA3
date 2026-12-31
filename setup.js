@@ -9,6 +9,7 @@ import { configure, readConfig, saveConfig } from './src/config.js';
 import { chartTargets, disconnect, evaluate, port } from './src/connection.js';
 import { inspectChart } from './src/look.js';
 import { monitor } from './src/signals.js';
+import { manage, plan } from './src/service.js';
 
 function openChrome() {
   const paths = [
@@ -56,11 +57,20 @@ async function findCharts(open) {
 async function setup() {
   const {values} = parseArgs({options:{
     symbols:{type:'string'}, timeframes:{type:'string'}, zone:{type:'string'},
+    every:{type:'string'}, offset:{type:'string'}, notify:{type:'string'},
     open:{type:'boolean'}, verify:{type:'boolean'}, help:{type:'boolean'},
   }});
   if (values.help) {
-    console.log('npm run setup -- [--symbols BTC,ETH,SOL] [--timeframes 1H,4H,D] [--zone Asia/Shanghai] [--open] [--verify]');
+    console.log('npm run setup -- [--symbols BTC,ETH,SOL] [--timeframes 1H,4H,D] [--zone Asia/Shanghai] [--open] [--verify] [--every 60 [--offset 0] [--notify /path]]');
     return;
+  }
+  if ((values.notify || values.offset) && !values.every) throw Error('定时选项需要 --every');
+  const schedule = values.every !== undefined ? plan(values,port()) : null;
+  if (schedule) {
+    const existing = manage('status',schedule);
+    if (existing.installed || existing.registered || existing.active || existing.enabled)
+      throw Error('已有服务，请先核对 watch status，不重复验收或修改计划');
+    if (!existing.managerAvailable) throw Error('用户服务管理器不可用，未启用定时。可单独使用 --verify 试扫');
   }
   const current = readConfig();
   const config = configure(current, values);
@@ -95,7 +105,7 @@ async function setup() {
   }
   if (!state?.ready) throw Error('图表或指标未加载完成。检查登录、指标授权和行情连接，加载完成后重试。');
   console.log('图表就绪：' + state.symbol + ' / ' + state.resolution);
-  if (!values.verify) {
+  if (!values.verify && !schedule) {
     console.log('尚未实扫。运行 npm run setup -- --verify 验证全部组合。');
     return;
   }
@@ -111,7 +121,8 @@ async function setup() {
   const expected = symbols.length * timeframes.length;
   if (!result.success || result.checked !== expected)
     throw Error('实扫未全部通过 ' + result.checked + '/' + expected + '，检查 failures 后重试。');
-  console.log('实扫通过 ' + result.checked + '/' + expected + '。未自动创建定时任务或推送。');
+  console.log('实扫通过 ' + result.checked + '/' + expected + '。');
+  console.log(schedule ? manage('enable',schedule) : '未自动创建定时任务或推送。');
 }
 
 try { await setup(); }

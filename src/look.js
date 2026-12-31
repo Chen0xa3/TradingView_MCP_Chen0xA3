@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { evaluate, getClient } from './connection.js';
+import { claim } from './guard.js';
+import { evaluate, getClient, port } from './connection.js';
 import { matchSymbol, normalizeResolution, readSwitchState, waitForChartReady, setSymbol, setTimeframe } from './wait.js';
 
 // Serialized into the chart page. Only inspect already rendered study outputs.
@@ -204,6 +205,7 @@ async function restore(saved) {
 let busy = false;
 export async function withChart(temporary, run) {
   if (busy) throw Error('Another chart operation is running. Run sequentially.');
+  const release = claim('chart-' + port());
   busy = true;
   let client, emulate, saved, result, failure;
   try {
@@ -234,6 +236,7 @@ export async function withChart(temporary, run) {
         if (emulate) await client.Emulation.setFocusEmulationEnabled({ enabled: false });
       } finally {
         busy = false;
+        release();
       }
     }
   }

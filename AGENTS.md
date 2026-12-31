@@ -58,9 +58,9 @@ npm run setup -- --open
 
 ## 4　验证并注册
 
-1. 执行 `npm run setup -- --verify`。它临时切图，退出时尝试恢复。不得同时运行其他扫描。`SETUP_INCOMPLETE` 表示尚有步骤未完成，检查具体提示。只有所有请求组合都读到才算实扫通过。默认应有 6 个成功组合、0 个失败。检查 `candles` 的时间和实际代码。没有命中也可通过。不要把模拟数据当实扫结果。
+1. 普通试扫执行 `npm run setup -- --verify`。新装且用户已选连续等间隔定时，先检查第 5 节的条件。符合时把本步合并成一次 `npm run setup -- --open --every 60`（示例为每小时），该命令已包含验收。它临时切图，退出时尝试恢复。不得同时运行其他扫描。`SETUP_INCOMPLETE` 表示尚有步骤未完成，检查具体提示。只有所有请求组合都读到才算实扫通过。默认应有 6 个成功组合、0 个失败。检查 `candles` 的时间和实际代码。没有命中也可通过。不要把模拟数据当实扫结果。
 2. 从 setup 输出的 `mcpServers.TradingView_MCP_Chen0xA3` 读取绝对路径。在 Grok Bot 选择自定义连接器的 **Command** 类型，使用输出的 `command`、`args` 和 `env`。若客户端没有环境变量输入框且端口非默认，在类 Unix 环境使用 `/usr/bin/env` 作为命令，参数依次为 `TV_CDP_PORT=9224`（换成实际值）、Node 绝对路径、入口文件绝对路径。不要加 `--scan`。不要改动其他连接器。只给可信 Bot 授权，注意同一账号的其他 Bot 也可能使用这个连接器。
-3. 注册后实际调用 `scan_signals`，传入一个已验证的标的和周期及 `"details":true`。确认 `success`、`checked`、`failures` 和 `candles`。MCP 连接器不可用时，可先用 `node TradingView_MCP_Chen0xA3.js --scan --json` 运行同一读取器，明确告知「命令行已通过，MCP 未接入」。不要把 CLI 成功当成 MCP 成功。
+3. 避开正在执行或即将触发的扫描，注册后实际调用 `scan_signals`，传入一个已验证的标的和周期及 `"details":true`。确认 `success`、`checked`、`failures` 和 `candles`。MCP 连接器不可用时，可先用 `node TradingView_MCP_Chen0xA3.js --scan --json` 运行同一读取器，明确告知「命令行已通过，MCP 未接入」。不要把 CLI 成功当成 MCP 成功。
 4. 正常原样转发 `scan_signals` 的中文简报，格式见 [默认简报示例](./README.md#默认简报示例模拟)。手动和定时扫描使用同一规则。仅在核对异常且用户同意时使用 `chart_look`。
 
 ### 简报规则
@@ -71,7 +71,12 @@ npm run setup -- --open
 
 ## 5　用户选择定时后再创建任务
 
-优先使用 Bot 的 [Routines](https://docs.grok.com/grok-bot/skills-routines-and-automations) 或已有调度器，只启用一套。先检查可用的调度精度、机器休眠、浏览器会话和任务超时。云端运行也要实测无人操作时能否读取。无持久执行环境时如实说明。
+用户只需说明定时需求一次。把自动恢复纳入同一次安装，不要求另配 Agent、巡检 Routine 或 cron。先读[自动恢复说明](./HEALTH.md)，检查原任务、服务、端口和在途调用。不要在多个环境同时启用。
+
+1. **新装且连续等间隔**　若有持久目录、用户服务和浏览器，使用第 4 节合并验收。已验收时用 `npm run watch -- enable --every 60 --open`，不重复试扫。仅专用 Chrome 允许自动重开时加 `--open`。一份清单同轮读完。用 `npm run watch -- status` 核对注册、进程、下次执行、覆盖和告警。停止盯盘时在空闲期执行 `npm run watch -- disable`。
+2. **已有计划**　保留运行时间、去重和推送。仅在已获迁移授权、原 Watch 具备前台单实例和跳过历史能力、旧启动器已停且无在途任务时，才使用 `--worker` 守护它。不能确认时保留原样，说明待迁移。不要另外加内置定时。
+3. **通知**　内置模式只写本机最新结果。复用已有获授权的投递方读取 `latest.json`，核对 due、时间和 complete，不能让投递方重新扫描。恢复告警默认仅在执行电脑桌面显示。没有可用渠道时明确说「聊天提醒未接通」。新增对外通知、独立心跳或共享数据须先说明并获得确认。
+4. **特殊日历或平台不支持**　用已有调度器或平台 [Routines](https://docs.grok.com/grok-bot/skills-routines-and-automations) 执行原计划，报告自动恢复限制。不要用固定间隔模拟交易日历，不绕过平台限制。
 
 - **每小时看盘**　每到整点，串行调用选定周期。例如用户要每小时看 1H 和 4H，就一次传 `["1H","4H"]`，4H 盘中信号注明未确认。
 - **按 K 线收盘**　按品种和周期读取 `candles[].close_time`（Unix 秒），以 UTC 时刻安排检查，用户的 IANA 时区只用于显示。例：确认某交易对 4H 锚定 UTC 00:00 后，才用 UTC 00、04、08、12、16、20 点。美股常规盘以 America/New_York 的交易时段为准，注意夏令时、节假日、提前收盘及最后一根短 K 线。黄金、日线、扩展盘分别核对，不复用别的市场的时间表。
