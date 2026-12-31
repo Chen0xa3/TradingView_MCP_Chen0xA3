@@ -1,6 +1,6 @@
 {
   "name": "TradingView_MCP_Chen0xA3",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "TradingView signal scanner and chart viewer for the 1012 filters",

@@ -1,5 +1,7 @@
 # TradingView_MCP_Chen0xA3
 
+**当前版本 [v1.1.0](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.1.0)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
+
 让 Grok Bot 或其他 Agent 读取你已获授权的 TradingView 私人指标。扫描直接读取图表绘制的数据，日常无需截图或让大模型识图。
 
 ## 发给 Grok Bot
@@ -48,6 +50,10 @@ ETH｜1H｜超卖｜盘中未确认
 - 想按收盘提醒，请让 Agent 根据实际 K 线边界调度。想每小时看一次 4H 盘中信号，就每小时同时扫 1H 和 4H。定时快照可能错过两次扫描之间短暂出现的信号。
 
 参考 TradingView 官方文档 [Time](https://www.tradingview.com/pine-script-docs/concepts/time/) 和 [Sessions](https://www.tradingview.com/pine-script-docs/concepts/sessions/)。
+
+## 如何确认版本
+
+在项目目录运行 `npm pkg get version`，或安装依赖后运行 `node TradingView_MCP_Chen0xA3.js --version`。把结果与上方「查看最新正式版」里的版本号对照。已安装的副本不会随 GitHub 更新自动升级。
 
 ## 手动安装与检查
 

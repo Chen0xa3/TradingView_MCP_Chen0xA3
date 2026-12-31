@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -90,6 +92,10 @@ test('vision stdio server exposes only chart_look and scan_signals and rejects i
   const client = new Client({ name: 'look-test', version: '1' });
   try {
     await client.connect(new StdioClientTransport({ command: process.execPath, args: ['TradingView_MCP_Chen0xA3.js'] }));
+    const {version} = createRequire(import.meta.url)('../package.json');
+    assert.equal(client.getServerVersion().version, version);
+    const cli = execFileSync(process.execPath, ['TradingView_MCP_Chen0xA3.js', '--version'], {encoding:'utf8', timeout:10000});
+    assert.equal(cli.trim(), 'v' + version);
     assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['chart_look','scan_signals']);
     const response = await client.callTool({ name: 'chart_look', arguments: { bars: 1 } });
     assert.equal(response.isError, true);

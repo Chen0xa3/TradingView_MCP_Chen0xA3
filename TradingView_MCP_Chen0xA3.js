@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { symbols, timeframes, settings } from './src/config.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -6,12 +7,14 @@ import { chartLook } from './src/look.js';
 import { brief, monitor } from './src/signals.js';
 import { disconnect } from './src/connection.js';
 
+const { name, version } = createRequire(import.meta.url)('./package.json');
+
 function jsonResult(data, isError = false) {
   return {content: [{type: 'text', text: JSON.stringify(data)}], isError};
 }
 
 async function startServer() {
-  const server = new McpServer({ name: 'TradingView_MCP_Chen0xA3', version: '1.0.0' }, {
+  const server = new McpServer({ name, version }, {
     instructions: '盯盘调用 scan_signals，原样返回简报，不做结构分析。仅在需要核对画面时调用 chart_look。请串行调用。',
   });
   registerLookTool(server);
@@ -31,7 +34,9 @@ async function startServer() {
   await server.connect(new StdioServerTransport());
 }
 
-if (process.argv[2] === '--scan') {
+if (process.argv[2] === '--version') {
+  console.log('v' + version);
+} else if (process.argv[2] === '--scan') {
   const args = process.argv.slice(3).filter(x => x !== '--json');
   try {
     const result = await monitor(settings({timeframes: args.length ? args : undefined}));
