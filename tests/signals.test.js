@@ -79,7 +79,7 @@ test('prioritize same direction stacks, never mix periods across confirmation st
   assert.ok(hits.filter(x=>x.symbol==='A').every(x=>!x.stacked&&!x.aligned));
   assert.ok(hits.filter(x=>x.symbol==='C').every(x=>x.aligned));
   assert.match(brief({hits,failures:[]}),/盘中未确认/);
-  assert.match(brief({hits,failures:[]}),/🔥 C 4H \/ 1H｜超买｜已收盘/);
+  assert.match(brief({hits,failures:[]}),/C 1H＋4H｜双周期超买｜已收盘/);
 });
 test('retry unstable frames, skip wrong chart, keep failures and silence distinct', async () => {
   let attempts=0;
@@ -103,4 +103,59 @@ test('latest bar records an absolute close even without a hit and only corrects 
     ({symbol:'X',timeframe:'1H',resolution:'60',rows:[rows[0]]}));
   assert.deepEqual(result.hits,[]);
   assert.deepEqual(result.candles,[{symbol:'X',timeframe:'1H',open_time:960,close_time:1020,confirmed:false}]);
+});
+
+test('default brief matches the three-section example including single 1H hits', () => {
+  const hits = summarize([
+    result('BINANCE:BTCUSDT.P','1H',['区间回落','超买']),
+    result('BINANCE:ETHUSDT.P','4H',['超卖']),
+    result('BINANCE:ETHUSDT.P','1H',['超卖']),
+    result('BINANCE:SOLUSDT.P','1H',['顺势多']),
+    result('BINANCE:BTCUSDT.P','1H',['超买'],false),
+  ]);
+  assert.equal(brief({hits,failures:[]}), [
+    '**🔥 叠加信号**','',
+    '- BTCUSDT.P 1H｜区间回落＋超买｜已收盘',
+    '- ETHUSDT.P 1H＋4H｜双周期超卖｜已收盘','',
+    '**已收盘**','',
+    '- SOLUSDT.P 1H｜顺势多','',
+    '**⚠️ 盘中未确认**','',
+    '- BTCUSDT.P 1H｜超买',
+  ].join('\n'));
+});
+
+test('do not promote opposite signals or mix states, hide empty sections', () => {
+  const hits = summarize([
+    result('X','1H',['顺势多','超买']),
+    result('X','4H',['超卖'],false),
+    result('X','D',['超卖'],false),
+  ]);
+  assert.equal(brief({hits,failures:[]}), [
+    '**🔥 叠加信号**','',
+    '- X 4H＋D｜双周期超卖｜盘中未确认','',
+    '**已收盘**','',
+    '- X 1H｜顺势多',
+    '- X 1H｜超买',
+  ].join('\n'));
+});
+
+test('distinguish feeds and preserve period attribution for different aligned signals', () => {
+  const hits = summarize([
+    result('A:XYZ1','4H',['超卖']),
+    result('A:XYZ1','1H',['顺势多']),
+    result('B:XYZ1','1H',['超卖']),
+  ]);
+  assert.equal(brief({hits,failures:[]}), [
+    '**🔥 叠加信号**','',
+    '- A:XYZ1 1H｜顺势多｜已收盘',
+    '- A:XYZ1 4H｜超卖｜已收盘','',
+    '**已收盘**','',
+    '- B:XYZ1 1H｜超卖',
+  ].join('\n'));
+});
+
+test('merge triple signals and give failures their own section', () => {
+  const hits = summarize(['D','4H','1H'].map(t => result('BATS:XYZ1',t,['超买'])));
+  assert.equal(brief({hits,failures:[{symbol:'BATS:XYZ',timeframe:'D'}]}),
+    '**🔥 叠加信号**\n\n- XYZ1 1H＋4H＋D｜三周期超买｜已收盘\n\n**⚠️ 读取失败**\n\n- XYZ D｜读取失败');
 });

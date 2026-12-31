@@ -128,20 +128,61 @@ export function summarize(results) {
   return hits.sort((a,b) => rank(b) - rank(a));
 }
 
-export function brief({hits, failures}) {
-  const groups = new Map();
-  for (const hit of hits) {
-    const key = JSON.stringify([hit.symbol, hit.confirmed, hit.signals]);
-    if (!groups.has(key)) groups.set(key, {...hit, periods: []});
-    groups.get(key).periods.push(hit.timeframe);
+const periodOrder = ['1H', '4H', 'D'];
+const ticker = symbol => symbol.split(':').at(-1);
+
+export function brief({hits, failures, candles = []}) {
+  // Keep the exchange when more than one feed shares a ticker in this scan.
+  const names = new Map();
+  for (const {symbol} of [...candles, ...hits, ...failures]) {
+    const name = ticker(symbol);
+    if (!names.has(name)) names.set(name, symbol);
+    else if (names.get(name) !== symbol) names.set(name, null);
   }
-  const lines = [...groups.values()].map(h => {
-    const flag = h.stacked || h.aligned ? '🔥 ' : '';
-    return flag + h.symbol + ' ' + h.periods.join(' / ') + '｜' + h.signals.join('＋') +
-      (h.aligned && h.periods.length === 1 ? '｜多周期' : '') + (h.confirmed ? '｜已收盘' : '｜盘中未确认');
-  });
-  for (const f of failures) lines.push('⚠ ' + f.symbol + ' ' + f.timeframe + '｜读取失败');
-  return lines.join('\n') || '无信号';
+  const label = symbol => names.get(ticker(symbol)) ? ticker(symbol) : symbol;
+
+  // Keep opposing signals and unconfirmed candles out of a confirmed stack.
+  const groups = new Map();
+  for (const {symbol, confirmed, signals, timeframe} of hits) {
+    for (const direction of directions) {
+      const matches = signals.filter(signal => direction.includes(signal));
+      if (!matches.length) continue;
+      const key = JSON.stringify([symbol, confirmed, direction[0]]);
+      if (!groups.has(key)) groups.set(key, {symbol, confirmed, periods: new Map()});
+      groups.get(key).periods.set(timeframe, matches);
+    }
+  }
+
+  const stacked = [], closed = [], open = [];
+  for (const {symbol, confirmed, periods} of groups.values()) {
+    const lines = new Map();
+    for (const period of periodOrder) {
+      const signals = periods.get(period);
+      if (!signals) continue;
+      const key = [...signals].sort().join('＋');
+      if (!lines.has(key)) lines.set(key, {signals, frames: []});
+      lines.get(key).frames.push(period);
+    }
+    for (const {signals, frames} of lines.values()) {
+      const count = ['', '', '双周期', '三周期'][frames.length];
+      const line = '- ' + label(symbol) + ' ' + frames.join('＋') + '｜' + count + signals.join('＋');
+      if (periods.size > 1 || signals.length > 1) {
+        stacked.push(line + (confirmed ? '｜已收盘' : '｜盘中未确认'));
+      } else {
+        (confirmed ? closed : open).push(line);
+      }
+    }
+  }
+
+  const sections = [];
+  function add(title, lines) {
+    if (lines.length) sections.push('**' + title + '**\n\n' + lines.join('\n'));
+  }
+  add('🔥 叠加信号', stacked);
+  add('已收盘', closed);
+  add('⚠️ 盘中未确认', open);
+  add('⚠️ 读取失败', failures.map(f => '- ' + label(f.symbol) + ' ' + f.timeframe + '｜读取失败'));
+  return sections.join('\n\n') || '无信号';
 }
 
 export async function scanSignals({symbols, timeframes, signal, timeout_ms = 25000}, read = readSignals) {
