@@ -1,79 +1,104 @@
 # TradingView_MCP_Chen0xA3
 
-供已获授权的「趋势过滤器 | 百万Eric | 1012」和「波段过滤器 | 百万Eric | 1012」图表使用。只提供两个 MCP 工具。
+让 Grok Bot 或其他 Agent 读取你已获授权的 TradingView 私人指标。扫描直接读取图表绘制的数据，日常无需截图或让大模型识图。
 
-- `scan_signals` 读取图表已绘制的信号。已收盘与盘中未确认分开，同向叠加置顶。日常扫描不截图，不调用大模型。
-- `chart_look` 按需返回图表 PNG，供人工或视觉模型核对。
+## 发给 Grok Bot
 
-## 安装和启动
+**复制下面这段，一次发给你的 Bot。** 也可以直接把链接和自己的标的、周期发给它。
 
-安装 Node.js 20 或更高版本，推荐 Node.js 24。在克隆或解压后的项目目录运行 `npm ci`。本机已有依赖时无需重复安装。运行 `npm test` 可离线验证，不切换真实图表。
+> https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3
+>
+> 请按仓库里的 AGENTS.md 帮我安装并实扫验收。只问我还没说过的选项。需要登录 TradingView 时让我接管，登录后继续。只报信号，叠加置顶，盘中标为未确认。
 
-在本机已登录的 TradingView 图表上显示以上两个指标，保持主图、波段副图、图例和价格轴可见。正常退出桌面版后，macOS 可以用以下命令启动。
+**给收到链接的 Agent**　如果用户要安装或开始盯盘，请直接阅读 [AGENTS.md](./AGENTS.md)，在你的执行环境完成配置和验证。用户只发链接、意图不明时，用下方的一句话确认需求。无需让用户自己复制命令。
+
+### 你只需决定三件事
+
+1. **扫什么？** 默认 BTC、ETH、SOL，均为 Binance USDT 永续。想换现货、其他交易所或加美股，直接告诉 Bot。
+2. **扫哪些周期？** 默认 1H、4H，可加日线 D。扫描周期与提醒频率可以不同。
+3. **怎么提醒？** 默认先试扫一次。需要持续盯盘时，说清频率、显示时区，以及只报叠加还是报全部。默认只在当前私聊回复。
+
+可直接回复「用默认，先扫一次」，或「BTC 和 ETH 永续，1H 和 4H，每小时扫一次，按北京时间提醒，只报叠加」。
+
+### 什么时候需要你动手？
+
+若 Bot 的浏览器还没登录，**接管 Bot 打开的专用浏览器**，自行完成 TradingView 登录及验证，打开有下列两项指标的布局，然后回复「好了」。本机已登录不代表 Bot 的云端浏览器也已登录。不要在聊天里发密码、验证码或 Cookie。
+
+- `趋势过滤器 | 百万Eric | 1012`
+- `波段过滤器 | 百万Eric | 1012`
+
+两项都需要你的账号已有使用权限。图表上主图、下方波段、图例与价格轴要可见。Bot 会检查连接、试扫、报告成功数和失败项。**默认验收是 3 个标的 × 2 个周期 = 6 个组合**，没有信号也能验收。定时任务需由 Agent 另行设置，并告知下次运行时间。
+
+示例消息（模拟）
+
+```text
+🔥 BTC｜4H｜顺势多 + 超卖｜已收盘
+ETH｜1H｜超卖｜盘中未确认
+⚠️ SOL｜4H｜读取失败
+```
+
+## 不同时区看到的是同一根 K 线吗？
+
+**仅修改图表时区，不改变收盘瞬间。** 对比时要用相同的完整代码、数据源、图表类型、周期和交易时段。美股常规盘与扩展盘、现货与永续可能产生不同的 K 线。行情延迟也会影响你何时看到更新。
+
+例如同一个 UTC 00:00，在上海是当天 08:00，在洛杉矶是前一天 16:00（冬令时）或 17:00（夏令时）。**不要把某个用户的当地 16:00 当成全球统一的日线收盘时间。**
+
+- 扫描器用图表给出的末根 K 线收盘时刻与当前绝对时间比较。保持执行机器时钟自动同步。延迟行情、休市或断线时，先核对数据新鲜度。
+- `--zone` 只设置验收输出和 Agent 提醒使用的显示时区，不修改图表、交易时段或任务计划。时区未指定时验收显示 UTC。
+- 想按收盘提醒，请让 Agent 根据实际 K 线边界调度。想每小时看一次 4H 盘中信号，就每小时同时扫 1H 和 4H。定时快照可能错过两次扫描之间短暂出现的信号。
+
+参考 TradingView 官方文档 [Time](https://www.tradingview.com/pine-script-docs/concepts/time/) 和 [Sessions](https://www.tradingview.com/pine-script-docs/concepts/sessions/)。
+
+## 手动安装与检查
+
+Agent 已完成设置的用户可以跳过本节。需要 Node.js 20+（推荐 24）、可用的图形桌面和 Chrome / Chromium 或 TradingView Desktop。
 
 ```sh
-open -a TradingView --args --remote-debugging-port=9222
+git clone https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3.git
+cd TradingView_MCP_Chen0xA3
+npm ci --ignore-scripts
+npm test
+npm run setup -- --open
 ```
 
-默认只连接 localhost 的 9222 端口。若使用其他本地端口，给 MCP 进程设置环境变量 `TV_CDP_PORT`。请勿把调试端口暴露到外网。建议只开一个用于扫描的图表标签页，多个标签页时程序使用第一个匹配的 TradingView 图表。
+`--open` 在本机端口未监听时尝试启动独立 Chrome 配置，浏览器数据存放在用户目录下的 `.tradingview-mcp-chen0xa3`，供下次复用。可用 `TV_CHROME_PATH` 指定浏览器。首次登录前看到 `SETUP_INCOMPLETE` 属正常待办，完成登录和加载指标后再执行下面的命令。
 
-## 配置 Agent
-
-把下面的入口文件路径换成实际绝对路径。客户端找不到 node 时，将 command 改为 node 的绝对路径。使用 stdio，建议工具调用超时至少 120 秒。
-
-```json
-{
-  "mcpServers": {
-    "TradingView_MCP_Chen0xA3": {
-      "command": "node",
-      "args": ["/absolute/path/TradingView_MCP_Chen0xA3/TradingView_MCP_Chen0xA3.js"]
-    }
-  }
-}
+```sh
+npm run setup -- --verify
 ```
 
-## 自定义标的
+自选清单示例。省略的选项保留现有值，传入的标的列表会替换整份清单。
 
-默认扫描 BTC、ETH、SOL 的 Binance USDT 永续合约，周期为 1H 和 4H。要自定义清单，可以把 [config.json](config.json) 复制为同目录下的 `config.local.json`。本地文件已加入 .gitignore，避免把个人清单提交到仓库。
-
-```json
-{
-  "symbols": [
-    "BINANCE:BTCUSDT.P",
-    "BINANCE:ETHUSDT.P",
-    "BINANCE:SOLUSDT.P"
-  ],
-  "timeframes": ["1H", "4H"]
-}
+```sh
+npm run setup -- --symbols BTC,ETH,SOL,NASDAQ:NVDA --timeframes 1H,4H,D --zone Asia/Shanghai --verify
 ```
 
-在 `symbols` 数组中添加或删除 TradingView 完整代码，用英文逗号分隔。现货和永续合约是不同标的，例如 `BINANCE:BTCUSDT` 是现货，`BINANCE:BTCUSDT.P` 是永续。每次最多 50 个标的。周期支持 `1H`、`4H`、`D`。
+- `npm run setup` 只检查当前图表并输出可复制的 MCP 配置。`--verify` 会临时切图，检查所有配置组合并尝试恢复原图。连接异常或强制退出可能中断恢复。
+- 自定义设置验证后先保存到忽略提交的 `config.local.json`，连接失败后也能继续。三个简写 BTC、ETH、SOL 按默认永续处理，其他标的请用完整 TradingView 代码，如 `BINANCE:BTCUSDT` 为现货。每次最多 50 个标的。可编辑本地文件，格式见 [config.json](./config.json)。
+- 默认只连 `localhost:9222`。换端口时，给 setup、扫描进程和定时任务设置相同的 `TV_CDP_PORT`。不要将调试端口开放到公网。只在可信的私人环境运行，其他能访问该端口的程序也可能操作已登录浏览器。
+- 已有 TradingView Desktop 时，可正常退出后在 macOS 执行 `open -a TradingView --args --remote-debugging-port=9222`，然后运行验收。只留一个用于扫描的图表标签。setup 遇到多个图表会暂停，直接调用原有扫描接口则使用第一个匹配标签。
 
-每次扫描都会重新读取清单。若存在 `config.local.json`，它会完整替代默认配置。也可以在单次调用中传入标的或周期，覆盖该次扫描的对应设置。
+## MCP 与命令行接口
 
-## 扫描
+把 setup 输出的 `mcpServers.TradingView_MCP_Chen0xA3` 合并到客户端配置。使用 stdio，工具超时建议至少 120 秒，按实测耗时调整。也可按 [Grok Bot 接入说明](./AGENTS.md) 使用 Command 连接器。
 
-| 工具 | 参数 | 用途 |
+| 工具 | 示例参数 | 用途 |
 |---|---|---|
-| scan_signals | `{}` | 返回信号简报 |
-| scan_signals | `{"symbols":["BINANCE:BTCUSDT.P","BINANCE:ETHUSDT.P"],"timeframes":["1H"]}` | 只扫指定标的和周期 |
-| scan_signals | `{"details":true}` | 返回含实际代码、K 线起始时间、收盘状态、耗时及失败原因的 JSON |
-| chart_look | `{"symbol":"BINANCE:SOLUSDT.P","timeframe":"4H","bars":60}` | 临时切换后核图。region 可选 all、main 或 band |
-
-也可直接在终端使用，无需 MCP 客户端。
+| `scan_signals` | `{}` | 使用本地清单，返回中文简报 |
+| `scan_signals` | `{"symbols":["BINANCE:BTCUSDT.P"],"timeframes":["4H"],"details":true}` | 临时指定范围，返回 JSON |
+| `chart_look` | `{"symbol":"BINANCE:SOLUSDT.P","timeframe":"4H","bars":60}` | 按需核图，region 可选 all、main、band |
 
 ```sh
 node TradingView_MCP_Chen0xA3.js --scan
 node TradingView_MCP_Chen0xA3.js --scan 1H --json
 ```
 
+JSON 中 `checked` 是成功读取的组合数，`failures` 单列失败，`hits` 是信号。`hits[].time` 是命中那根 K 线的**开始**时间。`candles` 提供每个成功组合末根 K 线的 `open_time`、`close_time`（Unix 秒）和 `confirmed`，没有信号也会返回。该末根可能仍在形成，不能把它的收盘时间套给上一根信号。
+
 ## 判定与限制
 
-- 核对实际品种、周期、主图 K 线和两项指标的时间，等待指标就绪再对比两帧。主图按标签所在 K 线读取。副图以阶梯线未取整值判断 ≤ −40 超卖、≥ +40 超买，结合图上多空标签识别底背离、顶背离。
-- 最新已收盘与当前形成中的 K 线分别报告。🔥 表示同根同向叠加，或收盘状态相同的多个周期同向。休市时最近已收盘 K 线可能属于上个交易日。每次返回当前快照，不跨次去重，不自动定时或发送通知。
-- 扫描临时切图，结束时恢复原品种、周期、缩放与价格轴。同一图表只运行一个任务，期间避免手动切图。断线、强制终止可能中断恢复。读取失败单列，不能当作没有信号。
-- 已在 macOS 英文图例环境测试。图表内部结构、指标版本或显示语言变化可能导致读取失败。结果仅代表当前图表数据源。账号授权不会随项目迁移。仅向可信任的 Agent 提供图表或信号。
+- 读取前核对品种、周期、两项指标与 K 线时间，比较连续两帧。主图按标记所在 K 线读取，副图按未取整的阶梯线数值判断 ≤ −40 超卖、≥ +40 超买，结合标签识别底背离和顶背离。
+- 最新已收盘与当前盘中分别报告。🔥 表示同根同向叠加，或确认状态相同的多个周期同向。同一图表串行调用，扫描时避免手动切图。定时、去重、推送由外部 Agent 或调度器负责。
+- 项目依赖 TradingView 图表内部结构，版本、图例语言和账号权限变化可能导致读取失败。失败不能当作无信号。项目不提供指标源码、账号或授权，与 TradingView 无官方关联。
 
-## 许可
-
-代码采用 [MIT 许可证](LICENSE)。本项目与 TradingView 无官方关联，不提供私有指标源码、账号或指标授权。
+[MIT 许可证](./LICENSE)

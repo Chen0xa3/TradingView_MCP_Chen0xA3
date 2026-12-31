@@ -93,3 +93,14 @@ test('retry unstable frames, skip wrong chart, keep failures and silence distinc
   assert.match(brief(r),/B 4H｜读取失败/);
   assert.equal(brief({hits:[],failures:[]}),'无信号');
 });
+
+test('latest bar records an absolute close even without a hit and only corrects last-second timestamps once', async () => {
+  const rows=fixture({close:1019,value:0});
+  assert.equal(rows[0].closeTime,1020);
+  assert.equal(rows[1].closeTime,undefined);
+  assert.equal(fixture({close:1020})[0].closeTime,1020);
+  const result=await scanSignals({symbols:['X'],timeframes:['1H']},async () =>
+    ({symbol:'X',timeframe:'1H',resolution:'60',rows:[rows[0]]}));
+  assert.deepEqual(result.hits,[]);
+  assert.deepEqual(result.candles,[{symbol:'X',timeframe:'1H',open_time:960,close_time:1020,confirmed:false}]);
+});

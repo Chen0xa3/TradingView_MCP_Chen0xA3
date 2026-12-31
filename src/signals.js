@@ -27,7 +27,8 @@ export function renderedSignals(frame, names, levels) {
   });
   const [main, band] = sources;
   // Some sessions report the last second of the bar as its close time.
-  const closed = now >= close + (close % 60 === 59 ? 1 : 0);
+  const closeTime = close + (close % 60 === 59 ? 1 : 0);
+  const closed = now >= closeTime;
   const rows = Array.from({length: closed ? 1 : 2}, (_, ago) => {
     const index = last - ago;
     const bar = bars.valueAt(index);
@@ -80,11 +81,11 @@ export function renderedSignals(frame, names, levels) {
         points[edge].y !== points[edge + 1]?.y) throw Error('Previous band step missing');
     rows[1].value = points[edge].y;
   }
-  return rows.map(({ time, confirmed, signals, value }) => {
+  return rows.map(({ time, confirmed, signals, value }, i) => {
     if (!Number.isFinite(value)) throw Error('Band unreadable');
     if (value <= -40) signals.push('超卖');
     if (value >= 40) signals.push('超买');
-    return {time, confirmed, signals: [...new Set(signals)], value};
+    return {time, confirmed, signals: [...new Set(signals)], value, ...(i === 0 ? {closeTime} : {})};
   });
 }
 
@@ -98,7 +99,7 @@ export async function readSignals(symbol, timeframe, timeout) {
   await repaint();
   const second = await take();
   checkFrame(before, await read());
-  const signature = rows => JSON.stringify(rows.map(r => [r.time, r.confirmed, r.signals]));
+  const signature = rows => JSON.stringify(rows.map(r => [r.time, r.closeTime, r.confirmed, r.signals]));
   if (signature(first) !== signature(second)) throw Error('Signals changing');
   return { symbol: before.symbol, resolution: before.resolution, timeframe, rows: second };
 }
@@ -168,7 +169,11 @@ export async function scanSignals({symbols, timeframes, signal, timeout_ms = 250
     }
   }
   const hits = summarize(results);
-  return { success: failures.length === 0, checked: results.length, elapsed_ms: Date.now() - start, hits, failures };
+  // Latest visible bar only. Do not infer the previous close across session gaps.
+  const candles = results.map(({symbol, timeframe, rows: [latest]}) => ({
+    symbol, timeframe, open_time: latest.time, close_time: latest.closeTime, confirmed: latest.confirmed,
+  }));
+  return { success: failures.length === 0, checked: results.length, elapsed_ms: Date.now() - start, hits, failures, candles };
 }
 
 export async function monitor(options) {

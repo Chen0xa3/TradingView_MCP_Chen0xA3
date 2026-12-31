@@ -2,7 +2,7 @@ import CDP from 'chrome-remote-interface';
 
 let client = null;
 const CDP_HOST = 'localhost';
-function port() {
+export function port() {
   const value = Number(process.env.TV_CDP_PORT || 9222);
   if (!Number.isInteger(value) || value < 1 || value > 65535) throw Error('Invalid TV_CDP_PORT');
   return value;
@@ -47,12 +47,15 @@ async function connect() {
   throw new Error(`CDP connection failed after ${MAX_RETRIES} attempts: ${lastError?.message}`);
 }
 
-async function findChartTarget() {
-  const resp = await fetch(`http://${CDP_HOST}:${port()}/json/list`);
+export async function chartTargets() {
+  const resp = await fetch(`http://${CDP_HOST}:${port()}/json/list`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
   const targets = await resp.json();
   // Never attach to an unrelated page.
-  return targets.find(t => t.type === 'page' && /^https?:\/\/([\w-]+\.)*tradingview\.com\/chart(?:\/|$|\?)/i.test(t.url))
-    || null;
+  return targets.filter(t => t.type === 'page' && /^https?:\/\/([\w-]+\.)*tradingview\.com\/chart(?:\/|$|\?)/i.test(t.url));
+}
+
+async function findChartTarget() {
+  return (await chartTargets())[0] || null;
 }
 
 export async function evaluate(expression, opts = {}) {

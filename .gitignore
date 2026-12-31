@@ -7,3 +7,4 @@ screenshots/
 scans/
 coverage/
 *.zip
+config.local.json.*.tmp

@@ -1,23 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { symbols, timeframes, settings } from './src/config.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { chartLook } from './src/look.js';
 import { brief, monitor } from './src/signals.js';
 import { disconnect } from './src/connection.js';
-
-const symbols = z.array(z.string().trim().min(1).max(100)).min(1).max(50);
-const timeframes = z.array(z.enum(['1H', '4H', 'D'])).min(1).max(3);
-
-function settings(options) {
-  const local = new URL('./config.local.json', import.meta.url);
-  const file = existsSync(local) ? local : new URL('./config.json', import.meta.url);
-  const config = JSON.parse(readFileSync(file, 'utf8'));
-  return {
-    symbols: symbols.parse(options.symbols ?? config.symbols),
-    timeframes: timeframes.parse(options.timeframes ?? config.timeframes),
-  };
-}
 
 function jsonResult(data, isError = false) {
   return {content: [{type: 'text', text: JSON.stringify(data)}], isError};
