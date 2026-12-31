@@ -33,9 +33,9 @@ export async function recordScan(options, run, file, now = Date.now) {
 // started in that slot. Ignore slots whose completion grace has not elapsed.
 export function checkSlots(rows, {first, interval, grace, now = Date.now()}) {
   if (![first, interval, grace, now].every(Number.isSafeInteger) ||
-      first < 0 || interval < 60000 || grace < 0 || grace >= interval || first > now)
+      first < 0 || interval < 60000 || grace < 0 || grace >= interval)
     throw Error('Invalid schedule');
-  const count = Math.floor((now - grace - first) / interval) + 1;
+  const count = Math.max(0, Math.floor((now - grace - first) / interval) + 1);
   // Bound recurring reports without requiring a new anchor on each check.
   const skip = Math.max(0, count - 48);
   const start = first + skip * interval;

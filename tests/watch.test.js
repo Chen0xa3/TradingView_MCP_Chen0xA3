@@ -1,0 +1,205 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync,readFileSync,writeFileSync,existsSync,rmSync,statSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn,spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { claim } from '../src/guard.js';
+import { entry,manage,manager,plan,service } from '../src/service.js';
+import { coverage,execute,incident,load,nextSlot,notify,save,scanOnce,tick } from '../src/watch.js';
+
+const temp=t=>{
+  const dir=mkdtempSync(join(tmpdir(),'tv-watch-test-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  return dir;
+};
+const config = plan({every:'60',offset:'30'},12345);
+const iso = h=>Date.parse('2026-12-31T'+h+'-08:00');
+
+test('boot at 06:24 and late boot at 07:34 select future slots without catch-up',()=>{
+  assert.equal(nextSlot(iso('06:24'),60,30),iso('06:30:10'));
+  assert.equal(nextSlot(iso('07:34'),60,30),iso('08:30:10'));
+  assert.equal(nextSlot(iso('07:30:10'),60,30),iso('08:30:10'));
+  assert.equal(nextSlot(iso('07:34'),240,0),iso('08:00:10'));
+});
+test('skip suspended hours, claim once before scan, never replay after a crash or clock rollback',async()=>{
+  const state={next:iso('01:30:10'),nextCheck:0,failures:0};
+  const saved=[],calls=[];
+  let now=iso('07:34');
+  const ops={now:()=>now,probe:async()=>true,commit:()=>saved.push({...state}),
+    scan:async due=>{calls.push(due);throw Error('simulated crash');},alert:async()=>{}};
+  await tick(config,state,ops);
+  assert.equal(state.next,iso('08:30:10'));
+  assert.equal(state.result,'skipped');
+  assert.equal(calls.length,0);
+  now=state.next;
+  await tick(config,state,ops);
+  assert.equal(saved.at(-2).result,'running');
+  assert.equal(saved.at(-1).result,'failed');
+  assert.equal(saved.at(-1).lastClaim,now);
+  state.next=now;
+  await tick(config,state,ops);
+  assert.deepEqual(calls,[now]);
+});
+test('five-minute probes do not scan, login failure blocks the round until next scheduled scan',async()=>{
+  let now=iso('07:20:10'), probes=0, scans=0;
+  const state={next:iso('07:30:10'),nextCheck:0,failures:0};
+  const alerts=[];
+  const ops={now:()=>now,probe:async()=>++probes>3,commit:()=>{},
+    scan:async()=>{scans++;return true;},alert:async(k,v)=>{if(v) alerts.push(k);}};
+  for(let i=0;i<12;i++){await tick(config,state,ops);now+=60000;}
+  assert.equal(probes,3);
+  assert.equal(scans,0);
+  assert.equal(state.result,'skipped');
+  assert.ok(alerts.includes('browser_unavailable'));
+  now=state.next;
+  await tick(config,state,ops);
+  assert.equal(scans,1);
+  assert.equal(state.result,'complete');
+});
+test('each continuous outage sends only a type and time, even after restart',async t=>{
+  const dir=temp(t),received=[];
+  const send=event=>notify({notify:'/example'},event,async(cmd,args,opts)=>{
+    assert.equal(cmd,'/example');
+    received.push(JSON.parse(opts.input));
+    return {ok:true};
+  });
+  for(const failed of [true,true,true,false,true]) await incident(dir,'worker_unstable',failed,send,0);
+  assert.equal(received.length,2);
+  assert.deepEqual(received[0],{type:'worker_unstable',at:new Date(0).toISOString()});
+  assert.equal(load(join(dir,'alerts.json')).worker_unstable.notification,'submitted');
+});
+test('single CLI call, no exception text persisted and no change to user scan settings',async t=>{
+  const dir=temp(t), seen=[];
+  const run=async(cmd,args,opts)=>{
+    seen.push(args);
+    assert.equal(opts.env.TV_CDP_PORT,'12345');
+    assert.equal(opts.env.TV_HEALTH_FILE,join(dir,'scan.log'));
+    return {ok:false,output:JSON.stringify({success:false,checked:1,hits:[],candles:[],
+      failures:[{symbol:'TEST',timeframe:'1H',error:'DO_NOT_LOG'}]})};
+  };
+  assert.equal(await scanOnce(config,dir,123,run),false);
+  assert.deepEqual(seen,[['TradingView_MCP_Chen0xA3.js','--scan','--json']]);
+  const result=join(dir,'latest.json');
+  assert.doesNotMatch(readFileSync(result,'utf8'),/DO_NOT_LOG/);
+  assert.equal(statSync(result).mode & 0o777,0o600);
+  assert.match(load(result).brief,/读取失败/);
+});
+test('worker and interval are exclusive, no implicit backfill or unsupported platform',()=>{
+  for (const opts of [{},{every:1},{every:60,offset:60},{worker:process.execPath},
+      {worker:process.execPath,every:60,'next-only':true}]) assert.throws(()=>plan(opts,12345));
+  assert.equal(plan({worker:process.execPath,'next-only':true},12345).worker,process.execPath);
+  assert.throws(()=>service(12345,'win32'));
+});
+test('service arguments survive special paths, no environment dump, boot and restart policies',t=>{
+  const dir=temp(t);
+  const linux=service(12345,'linux',dir,'/bin/node','/x a%$"/watch.js');
+  assert.match(linux.content,/Restart=always/);
+  assert.match(linux.content,/WantedBy=default.target/);
+  assert.match(linux.content,/a%%\$\$/);
+  assert.doesNotMatch(linux.content,/Environment|TOKEN/);
+  const mac=service(12345,'darwin',dir,'/bin/node','/x & b/watch.js');
+  assert.match(mac.content,/KeepAlive/);
+  assert.match(mac.content,/x &amp; b/);
+  if(process.platform==='darwin'){
+    writeFileSync(join(dir,'test.plist'),mac.content);
+    assert.equal(spawnSync('/usr/bin/plutil',['-lint',join(dir,'test.plist')]).status,0);
+  }
+  const seen=[];
+  const ctl=manager(linux,(...args)=>{seen.push(args);return true;});
+  ctl.start();ctl.stop();
+  assert.deepEqual(seen[1],['systemctl','--user','enable','--now',linux.name]);
+  assert.deepEqual(seen[2],['systemctl','--user','disable','--now',linux.name]);
+});
+test('one registration, explicit disable, no changes to conflicting services or unsupported hosts',t=>{
+  const dir=temp(t),unit=service(12345,'darwin',dir);
+  let active=false,count=0;
+  const ctl={available:()=>true,active:()=>active,enabled:()=>active,
+    start:()=>{count++;return active=true;},stop:()=>{active=false;return true;},reload:()=>true};
+  const doIt=(action,opts=config)=>manage(action,opts,dir,unit,ctl);
+  assert.throws(()=>manage('enable',config,dir,unit,{available:()=>false}));
+  assert.equal(existsSync(unit.file),false);
+  doIt('enable');doIt('enable');
+  assert.equal(count,1);
+  assert.equal(doIt('status').active,true);
+  assert.throws(()=>doIt('enable',{...config,every:240}));
+  doIt('disable');
+  assert.equal(active,false);
+  assert.equal(existsSync(unit.file),false);
+  ctl.start=()=>false;
+  assert.throws(()=>doIt('enable'),/撤销/);
+  assert.equal(existsSync(unit.file),false);
+  writeFileSync(unit.file,'other');
+  assert.throws(()=>doIt('enable'),/已存在/);
+  assert.equal(readFileSync(unit.file,'utf8'),'other');
+});
+test('two processes cannot own one chart, crash does not leave a permanent lock',async t=>{
+  const dir=temp(t);
+  const child=spawn(process.execPath,['--input-type=module','-e',
+    "import {claim} from './src/guard.js'; claim('chart',process.argv[1]);console.log('ok');setInterval(()=>{},5000)",dir]);
+  t.after(()=>child.kill());
+  await once(child.stdout,'data');
+  assert.throws(()=>claim('chart',dir),/Another/);
+  const done=once(child,'exit');
+  child.kill('SIGKILL');
+  await done;
+  claim('chart',dir)();
+});
+test('hung subprocess times out without a second invocation',async()=>{
+  assert.equal((await execute(process.execPath,['-e','setInterval(()=>{},1000)'],{timeout:200})).ok,false);
+});
+test('supervisor restart preserves a single failure event across crashes', {timeout:20000,skip:process.platform==='win32'},async t=>{
+  const dir=temp(t);
+  const path=join(dir,'.tradingview-mcp-chen0xa3','watch-12345');
+  const release=claim('init',path);
+  release();
+  const worker=join(dir,'fake-watch'),notify=join(dir,'fake-notifier');
+  writeFileSync(worker,'#!/bin/sh\necho "$TV_SKIP_BACKFILL" >> attempts\nexit 1\n',{mode:0o700});
+  writeFileSync(notify,'#!/bin/sh\ncat >> "$HOME"/events\n',{mode:0o700});
+  save(join(path,'plan.json'),{port:12345,entry,worker,notify});
+  save(join(path,'worker.json'),{failures:2});
+  const child=spawn(process.execPath,[entry,'serve','12345'],{env:{...process.env,HOME:dir}});
+  t.after(()=>child.kill('SIGKILL'));
+  const attempts=()=>existsSync(join(dir,'attempts'))?readFileSync(join(dir,'attempts'),'utf8'):'';
+  for(let i=0;i<100 && !existsSync(join(dir,'events'));i++) await sleep(30);
+  assert.equal(attempts(),'1\n');
+  assert.equal(load(join(dir,'events')).type,'worker_unstable');
+  const done=once(child,'exit');
+  child.kill('SIGKILL');
+  await done;
+  const next=spawn(process.execPath,[entry,'serve','12345'],{env:{...process.env,HOME:dir}});
+  t.after(()=>next.kill('SIGKILL'));
+  for(let i=0;i<100 && attempts()==='1\n';i++) await sleep(30);
+  assert.equal(attempts(),'1\n1\n');
+  assert.equal(readFileSync(join(dir,'events'),'utf8').trim().split('\n').length,1);
+  const ended=once(next,'exit');
+  next.kill('SIGKILL');
+  await ended;
+});
+
+test('a short-lived worker is actually restarted by the same supervisor after backoff', {timeout:20000,skip:process.platform==='win32'},async t=>{
+  const dir=temp(t);
+  const path=join(dir,'.tradingview-mcp-chen0xa3','watch-12345');
+  claim('init',path)();
+  const worker=join(dir,'mock');
+  writeFileSync(worker,'#!/bin/sh\necho run >> attempts\nexit 2\n',{mode:0o700});
+  save(join(path,'plan.json'),{port:12345,entry,worker,notify:worker});
+  const child=spawn(process.execPath,[entry,'serve','12345'],{env:{...process.env,HOME:dir}});
+  t.after(()=>child.kill('SIGKILL'));
+  for(let i=0;i<150 && load(join(path,'worker.json')).failures!==2;i++) await sleep(100);
+  assert.equal(readFileSync(join(dir,'attempts'),'utf8'),'run\nrun\n');
+  assert.equal(load(join(path,'worker.json')).failures,2);
+  const done=once(child,'exit');
+  child.kill('SIGTERM');
+  await done;
+});
+
+test('scheduled checks show overnight gaps and never treat a corrupt log as clean',t=>{
+  const dir=temp(t), state={every:60,first:iso('01:30:10')};
+  assert.equal(coverage(dir,state,iso('01:20')).status,'pending');
+  assert.equal(coverage(dir,state,iso('06:24')).issues.length,5);
+  writeFileSync(join(dir,'scan.log'),'broken');
+  assert.equal(coverage(dir,state,iso('06:24')).status,'unknown');
+});

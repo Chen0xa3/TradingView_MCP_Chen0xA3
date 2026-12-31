@@ -55,6 +55,7 @@ test('a scan that finishes after the deadline is late and cannot satisfy the nex
   let n = 0;
   await recordScan(options, async()=>success, file, ()=>first+(n++ < 2 ? 0 : 61*minute));
   const rows = readJournal(file);
+  assert.equal(checkSlots(rows,{...plan,now:first-minute}).status,'pending');
   assert.equal(checkSlots(rows,{...plan,now:first+minute}).status,'pending');
   assert.deepEqual(checkSlots(rows,{...plan,now:first+2*hour}).issues.map(i=>i.status),['late','missing']);
   assert.equal(checkSlots(rows,{...plan,now:first+200*hour}).due,48);
