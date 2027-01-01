@@ -1,10 +1,12 @@
 import { homedir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { claim, home, occupied } from './guard.js';
 import { load, supervise } from './watch.js';
+import { lastStatus, serve } from './rounds.js';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 export const entry = fileURLToPath(new URL('../watch.js',import.meta.url));
 export const directory = port => join(home(),'watch-'+port);
@@ -17,6 +19,7 @@ function executable(path) {
 export function plan(values,port) {
   const base = {port,entry};
   if (values.notify) base.notify = executable(values.notify);
+  if (values.calendar) return {...base,calendar:true};
   if (values.worker) {
     if (!values['next-only'] || values.every || values.offset || values.open)
       throw Error('已有 Watch 须确认支持跳过历史轮次后指定 --next-only，不要同时设置内置计划');
@@ -117,17 +120,19 @@ export function doctor(port, platform=process.platform, probe=system) {
 
 // Run in a platform-owned foreground task. Never register a service or
 // detach. Hold the installation lock until the supervisor has claimed owner.
-export async function foreground(config,dir=directory(config.port),unit=service(config.port),ctl=manager(unit)) {
-  if (!config.worker) throw Error('run 仅用于已有常驻 Watch');
+export async function foreground(config,dir=directory(config.port),unit=config.calendar ? services(config.port).unit : service(config.port),
+  ctl=unit ? manager(unit) : {available:()=>false}) {
+  if (!config.worker && !config.calendar) throw Error('run 仅用于按时间表扫描或已有常驻 Watch');
   const unlock = claim('install',dir);
   let running;
   try {
-    if (existsSync(join(dir,'plan.json')) || existsSync(unit.file) ||
+    if (existsSync(join(dir,'plan.json')) || (unit && existsSync(unit.file)) ||
         (ctl.available() && (ctl.active() || ctl.enabled())))
       throw Error('已有服务，保留原计划，不启动前台守护');
-    if (occupied('owner',dir) || occupied('chart-'+config.port))
+    // Calendar rounds wait for the chart themselves.
+    if (occupied('owner',dir) || (!config.calendar && occupied('chart-'+config.port)))
       throw Error('已有守护或正在操作图表，未启动');
-    running = supervise({...config,foreground:true},dir);
+    running = config.calendar ? serve(config,dir,config.launch ?? 'foreground') : supervise({...config,foreground:true},dir);
   } finally { unlock(); }
   await running;
 }
@@ -139,7 +144,7 @@ export function manage(action,config,dir=directory(config.port),unit=service(con
   if (action==='status') return {
     supervisorPresent:occupied('owner',dir),chartBusy:occupied('chart-'+config.port),
     installed,registered:matches(),managerAvailable:ctl.available(),active:ctl.active(),enabled:ctl.enabled(),
-    mode:installed ? load(file).worker ? 'worker' : 'interval' : null,
+    mode:installed ? load(file).calendar ? 'calendar' : load(file).worker ? 'worker' : 'interval' : null,
     lastState:load(join(dir,'status.json')),alerts:load(join(dir,'alerts.json')),
   };
   if (!ctl.available()) throw Error('无法访问当前用户的服务管理器，未执行操作。请保留原任务。若平台支持常驻前台程序，先核对 HEALTH.md 的 run 模式');
@@ -179,4 +184,67 @@ export function manage(action,config,dir=directory(config.port),unit=service(con
     }
     return '服务已注册，首轮扫描、通知和重启恢复待验证';
   } finally { unlock(); }
+}
+
+// Calendar mode with one pair of commands. Use the user service where there is
+// one. Elsewhere (many cloud sandboxes) detach one background process. Calling
+// start again is safe, so a platform task can use it to bring the watch back.
+const services = port => {
+  try { const unit = service(port); return {unit,ctl:manager(unit)}; }
+  catch { return {unit:null,ctl:{available:()=>false}}; }
+};
+export async function start(config,{dir=directory(config.port),background=false,env=process.env,...parts}={}) {
+  const {unit,ctl} = {...services(config.port),...parts};
+  const file = join(dir,'plan.json');
+  const planned = existsSync(file) ? load(file) : null;
+  if (planned && !planned.calendar) throw Error('已有旧的定时计划在管理扫描，请先运行 npm run watch -- disable 停用它');
+  if (occupied('owner',dir)) {
+    if (!lastStatus(dir).calendar) throw Error('另一个盯盘程序正在运行，请先在原来的地方停掉它');
+    return {state:'already',launch:lastStatus(dir).launch};
+  }
+  if (!background && ctl.available()) {
+    manage('enable',config,dir,unit,ctl);
+  } else {
+    if (planned) throw Error('系统服务暂时无法访问，但之前登记过服务。请重新登录这台电脑后再试');
+    const child = spawn(process.execPath,[entry,'run','--calendar','--background',...(config.notify ? ['--notify',config.notify] : [])],
+      {detached:true,stdio:'ignore',env:{...env,TV_CDP_PORT:String(config.port)}});
+    child.on('error',()=>{});
+    child.unref();
+  }
+  for (let i=0; i<100; i++) {
+    await sleep(100);
+    const last = lastStatus(dir);
+    if (occupied('owner',dir) && last.calendar && last.at>=last.started && last.result!=='stopped') return {state:'started',launch:last.launch};
+  }
+  throw Error('没有确认启动成功，请运行 npm run watch -- check');
+}
+
+// Let a running round finish first, so the chart goes back to where it was.
+export async function stop(port,{dir=directory(port),waiting=()=>{},limit=15*60000,...parts}={}) {
+  const {unit,ctl} = {...services(port),...parts};
+  const file = join(dir,'plan.json');
+  const planned = existsSync(file) ? load(file) : null;
+  if (planned && !planned.calendar) throw Error('当前是旧的定时计划，请用 npm run watch -- disable');
+  const running = occupied('owner',dir);
+  if (!planned && !running) return 'idle';
+  const last = lastStatus(dir);
+  if (running && !last.calendar) throw Error('正在运行的不是按时间表的盯盘，请在原来的地方停掉它');
+  const end = Date.now()+limit;
+  if (planned) {
+    for (let told=false; running && lastStatus(dir).result==='running' && Date.now()<end; told=true) {
+      if (!told) waiting();
+      await sleep(1000);
+    }
+    manage('disable',{port},dir,unit,ctl);
+  } else {
+    // Signal only the process that really holds this lock.
+    if (!readdirSync(join(dir,'owner')).some(name=>name.startsWith(last.pid+'_'))) throw Error('没有确认正在运行的程序，请稍后再试');
+    process.kill(last.pid,'SIGTERM');
+    if (last.result==='running') waiting();
+  }
+  while (occupied('owner',dir)) {
+    if (Date.now()>end) throw Error('盯盘还没有退出，请稍后运行 npm run watch -- check');
+    await sleep(200);
+  }
+  return 'stopped';
 }

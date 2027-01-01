@@ -58,7 +58,7 @@ async function setup() {
   const {values} = parseArgs({options:{
     symbols:{type:'string'}, timeframes:{type:'string'}, zone:{type:'string'},
     every:{type:'string'}, offset:{type:'string'}, notify:{type:'string'},
-    open:{type:'boolean'}, verify:{type:'boolean'}, help:{type:'boolean'},
+    open:{type:'boolean'}, verify:{type:'boolean'}, probe:{type:'boolean'}, help:{type:'boolean'},
   }});
   if (values.help) {
     console.log('npm run setup -- [--symbols BTC,ETH,SOL] [--timeframes 1H,4H,D] [--zone Asia/Shanghai] [--open] [--verify] [--every 60 [--offset 0] [--notify /path]]');
@@ -83,7 +83,7 @@ async function setup() {
     args: [fileURLToPath(new URL('./TradingView_MCP_Chen0xA3.js', import.meta.url))],
     env: { TV_CDP_PORT: String(endpoint) },
   };
-  console.log(JSON.stringify({symbols, timeframes, timezone: timezone || 'UTC', port:endpoint,
+  if (!values.probe) console.log(JSON.stringify({symbols, timeframes, timezone: timezone || 'UTC', port:endpoint,
     mcpServers: {TradingView_MCP_Chen0xA3: server}}, null, 2));
   const charts = await findCharts(values.open);
   if (!charts.length) throw Error('浏览器已连接。请在这个浏览器登录 TradingView，打开 https://www.tradingview.com/chart/ 并显示两个 1012 指标。');
@@ -104,6 +104,7 @@ async function setup() {
     throw error;
   }
   if (!state?.ready) throw Error('图表或指标未加载完成。检查登录、指标授权和行情连接，加载完成后重试。');
+  if (values.probe) return console.log(JSON.stringify({ready:true,symbol:state.symbol,resolution:state.resolution}));
   console.log('图表就绪：' + state.symbol + ' / ' + state.resolution);
   if (!values.verify && !schedule) {
     console.log('尚未实扫。运行 npm run setup -- --verify 验证全部组合。');
@@ -129,6 +130,10 @@ async function setup() {
 
 try { await setup(); }
 catch (err) {
-  console.error('SETUP_INCOMPLETE: ' + err.message.split('\n')[0]);
+  const reason = err.message.split('\n')[0];
+  // For the watch. Only our own Chinese texts are passed on.
+  if (process.argv.includes('--probe'))
+    console.log(JSON.stringify({ready:false,reason:/[\u4e00-\u9fff]/.test(reason) ? reason : '图表没有准备好'}));
+  console.error('SETUP_INCOMPLETE: ' + reason);
   process.exitCode = 1;
 } finally { await disconnect(); }

@@ -58,3 +58,16 @@ export function monitorGroups(groups, {expiresAt, run = monitor} = {}) {
     return out;
   });
 }
+
+// monitor() throws only before it touches the chart, or when the original chart
+// could not be restored. The first fails that group alone, since the next group
+// checks the chart again. The second stops all further switching.
+export async function isolate(options,run = monitor) {
+  try { return await run(options); }
+  catch (error) {
+    const unsafe = Boolean(error.unsafe) || /Restore failed/.test(error.message);
+    return {hits:[],candles:[],attempts:[],checked:0,success:false,
+      failures:options.symbols.map(symbol=>({symbol,timeframe:options.timeframes[0],stage:'start',attempts:0,error:error.message})),
+      ...(unsafe ? {unsafe:true,restore:{ok:false}} : {})};
+  }
+}

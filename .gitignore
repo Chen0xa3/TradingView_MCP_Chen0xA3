@@ -8,3 +8,5 @@ scans/
 coverage/
 *.zip
 config.local.json.*.tmp
+watch.local.json
+watch.local.json.*.tmp

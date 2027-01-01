@@ -1,6 +1,19 @@
 # 自动恢复与漏扫检查
 
-只试扫或注册 MCP 不会开启后台任务。定时用户选下面一种模式，服务与 Agent 对话、MCP stdio 进程独立。安装、管理和扫描应使用同一系统用户、同一持久目录和相同的 `TV_CDP_PORT`。每个端口只用一套调度器。
+**新用户请直接用[自动盯盘](./README.md#自动盯盘)，出问题先运行 `npm run watch -- check`。** 本页说明时间表模式的文件，以及旧的等间隔模式和已有程序的守护方式。
+
+## 时间表模式的细节
+
+- 有用户服务时 `start` 注册服务，否则启动一个后台程序。加 `--background` 可强制使用后台程序。平台要求前台运行时用 `node watch.js run --calendar`。同一端口只会有一份在运行。
+- 每轮在计划时间后约 10 秒开始，最多迟到 90 秒，超过就记为漏扫。扫描和推送要在 12 分钟内、并在下一轮之前完成，否则作废。开扫前约 2 分钟检查一次图表。
+- `~/.tradingview-mcp-chen0xa3/watch-端口号/` 里，`rounds.json` 是去重和最近 300 轮记录，`watch.log` 是运行日志，`messages.jsonl` 是发出的消息，`push.env` 是推送设置。这些文件仅供本机用户读取，日志不含推送地址和 TradingView 账号。不要提交或公开整个目录。
+- `rounds.json` 损坏时停止扫描并提醒一次，不自动清空，以免重复推送。图表异常、设置有误等持续问题，恢复前只提醒一次。没有设置推送时改用桌面提醒，可用 `start --notify /绝对路径/程序` 指定其他本机程序。
+- 推送设置可写 `PUSH_URL`、`PUSH_SECRET`、`PUSH_TOKEN`、`PUSH_CHAT_ID`。`webhook` 发送 JSON `{kind, brief, scan_label, scanned_at}`，`kind` 为 `signals`、`problem` 或 `test`。设置了 `PUSH_SECRET` 时带 `X-TV-Watch-Signature: t=时间戳,v1=签名`，签名是 `时间戳.正文` 的 HMAC-SHA256。
+- `upgrade` 先在另一个文件夹安装并跑完测试，再停下盯盘切换，启动失败会换回旧版。只支持 git clone 的副本，程序文件被改过时不升级。
+
+## 等间隔模式与守护已有程序
+
+只试扫或注册 MCP 不会开启后台任务。定时用户选一种模式，服务与 Agent 对话、MCP stdio 进程独立。安装、管理和扫描应使用同一系统用户、同一持久目录和相同的 `TV_CDP_PORT`。每个端口只用一套调度器。
 
 ## 云电脑先检查，保留现有扫描
 

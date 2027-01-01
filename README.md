@@ -1,6 +1,6 @@
 # TradingView_MCP_Chen0xA3
 
-**当前版本 [v1.2.3](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.2.3)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
+**当前版本 [v1.3.0](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/tag/v1.3.0)** · [查看最新正式版](https://github.com/Chen0xa3/TradingView_MCP_Chen0xA3/releases/latest)
 
 让 Grok Bot 或其他 Agent 读取你已获授权的 TradingView 私人指标。扫描直接读取图表绘制的数据，日常无需截图或让大模型识图。
 
@@ -21,7 +21,7 @@
 
 **默认所有周期都报单 Buff 和多 Buff，1H 也一样。** 已收盘的同向叠加置顶，盘中信号统一放在未确认区。无需选择信号类型。
 
-默认先试扫一次。需要持续盯盘时，告诉 Bot 扫描频率和显示时区即可。新装可在同一次验收中启用包内定时扫描和自动恢复，无需另建巡检 Agent。已有 Watch 时先检查兼容性，避免重复启动。
+默认先试扫一次。需要持续盯盘时，告诉 Bot 什么时候扫、按哪个城市的时间、消息发到哪里即可，包内已带时间表、去重和推送，见[自动盯盘](#自动盯盘)。已有其他盯盘程序时先停掉旧的，避免重复启动。
 
 可直接回复「用默认，先扫一次」，或「BTC 和 ETH 永续，1H 和 4H，每小时扫一次，按北京时间提醒」。
 
@@ -69,6 +69,64 @@
 - 🟢 表示顺势多、超卖等多向信号，🔴 表示顺势空、超买等空向信号。颜色仅用于分类。
 - 简报将 `OKX:BTCUSDT.P` 显示为 `BTC`。同一轮中若多个品种缩写相同（例如 BTC 现货与永续），保留完整代码以便区分。自选清单与 JSON 仍使用完整代码。
 
+## 自动盯盘
+
+装好依赖、登录 TradingView 并打开带两个指标的图表后，运行两条命令：
+
+```sh
+npm run watch -- init --preset both --zone Asia/Shanghai --push telegram
+npm run watch -- start
+```
+
+`init` 生成设置文件 `watch.local.json`，`start` 启动。没有系统服务的云电脑也能用。
+
+- **扫什么**　`--preset` 可选 `crypto`（币，默认）、`stocks`（美股）或 `both`。只扫自己的清单时用 `--symbols BTC,ETH,BINANCE:AVAXUSDT.P`。
+- **发到哪里**　`--push` 可选 `telegram`、`discord`、`feishu`、`webhook`。不写就只保存在本机，用 `npm run watch -- latest` 查看。`init` 会告诉你推送设置文件在哪，请自己打开填写，不要把 token 或地址发到聊天里。填好后运行 `npm run watch -- test --push` 发一条测试消息，再运行 `start`。
+
+| 想做什么 | 命令 |
+|---|---|
+| 检查哪里有问题、该怎么办 | `npm run watch -- check` |
+| 看接下来几点扫 | `npm run watch -- next` |
+| 现在试扫一轮，不推送 | `npm run watch -- test` |
+| 停止 | `npm run watch -- stop` |
+| 升级，失败自动恢复 | `npm run watch -- upgrade` |
+| 退回升级前的版本 | `npm run watch -- rollback` |
+
+### 修改时间表
+
+直接改 `watch.local.json`，保存后一分钟内生效，不用重启。改错了会继续用原来的设置，并提醒你运行 `check`。
+
+```json
+{
+  "timezone": "Asia/Shanghai",
+  "open": true,
+  "lists": {
+    "crypto": ["BINANCE:BTCUSDT.P", "BINANCE:ETHUSDT.P"],
+    "stocks": ["NASDAQ:NVDA", "NASDAQ:TSLA"]
+  },
+  "jobs": [
+    { "name": "币 1H", "symbols": "crypto", "timeframes": ["1H"], "every": "1h" },
+    { "name": "币 4H", "symbols": "crypto", "timeframes": ["4H"], "every": "4h" },
+    { "name": "美股 1H", "symbols": "stocks", "timeframes": ["1H"], "timezone": "America/New_York",
+      "days": "weekdays", "at": ["10:30", "11:30", "12:30", "13:30", "14:30", "15:30", "16:00"] }
+  ],
+  "push": { "type": "telegram" },
+  "interrupted_alerts": true
+}
+```
+
+- `every` 按 UTC 对齐，适合全天交易的市场，例如 `1h`、`4h`、`30m`。`at` 是 `timezone` 里的当地时间，自动跟随夏令时。一个任务二选一。
+- `days` 可用 `everyday`、`weekdays` 或 `["mon","tue"]`，只配合 `at`。包内不含节假日表。休市日照常读图，早已收盘的旧信号不推送。
+- 同一时刻的几个任务合并成一轮，只发一条消息。`open` 为 true 时，浏览器没开会自动打开专用 Chrome。
+- `interrupted_alerts` 为 false 时不推送漏扫和作废的通知，记录仍可用 `check` 查看。
+
+### 它会怎么处理意外
+
+- **同一个信号只推一次。** 盘中信号收盘后成立会再推一次。没有新信号就不发消息。
+- **漏扫不补。** 电脑睡眠、被平台暂停或程序没运行时错过的轮次，恢复后合并成一条通知，写明时间和原因。扫到一半被暂停时，整轮信号作废。
+- **推送失败** 时，信号会在这一轮时限内重试几分钟。不确定对方收没收到时不重发，避免重复。
+- **程序没法叫醒电脑。** 要全天盯盘，请用不会休眠的电脑。平台会定期暂停云电脑时，漏扫无法避免。
+
 ## 每次扫哪几根 K 线？
 
 **每个标的、每个周期最多检查两根 K 线的信号。** 1H、4H 和日线各自独立判断。
@@ -97,21 +155,11 @@
 
 ### 电脑重启或扫描程序退出怎么办？
 
-**已经在扫或看见「无法访问当前用户的服务管理器」时，先保留旧任务。** 在实际运行环境执行 `node watch.js doctor` 只读检查。分市场排程和聊天推送继续由原 Watch 负责。无用户服务但允许常驻任务的平台可用[前台守护](./HEALTH.md#没有用户服务时只守护原-watch)。整机重启后还需平台启动入口。
+先运行 `npm run watch -- check`，它会说明问题和处理办法。
 
-在支持用户服务的环境，首次安装时可用一条命令完成验收、定时和自动恢复。以下示例按 UTC 整点后约 10 秒扫描已选全部周期。仅在用户要求定时且没有现有调度器时使用。
-
-```sh
-npm run setup -- --open --every 60
-```
-
-- 包内定时器每 5 分钟检查浏览器和扫描记录。服务重启后等下一轮，不补历史。Linux 需要可用的 systemd 用户服务，macOS 在用户登录时启动。关机、云端休眠或没有可用的浏览器会话时无法保证扫描。
-- **已有 Watch** 可选择只守护原程序，保留它自己的计划和推送。先确认它支持不补扫、单实例和前台运行。更新代码不会自动迁移已有任务。
-- **恢复失败** 默认尝试在运行扫描的电脑上弹出桌面提醒。云端桌面通知不等于手机消息。内置扫描只保存最新简报，向聊天发送信号仍需已有的投递渠道。详见[自动恢复与停用](./HEALTH.md)。
-
-### 如何发现漏扫？
-
-[可选的定时健康检查](./HEALTH.md)按计划时刻核对最近 48 轮完成记录，区分无信号、缺记录、超时和读取不完整。包内定时模式自动启用。其他计划可单独使用检查命令，不会启动第二套扫描。整机停机期间的告警需要独立监控端。
+- 有系统服务的电脑（macOS，以及启用了 systemd 用户服务的 Linux）会在登录后自动启动，退出后自动重启。
+- 其他云电脑上盯盘是一个后台程序。让平台的定时任务每小时运行一次 `npm run watch -- start` 就能在重启后恢复。已经在运行时，这条命令不会重复启动。
+- **已有自己的盯盘程序** 想保留时，见[只守护原程序](./HEALTH.md#已有常驻-watch)。旧的等间隔用法 `npm run setup -- --open --every 60` 仍然可用，不能和时间表同时启用。
 
 ### 云端能看见图表，为什么扫描器连不上？
 
@@ -123,7 +171,7 @@ npm run setup -- --open --every 60
 
 ## 如何确认版本
 
-在项目目录运行 `npm pkg get version`，或安装依赖后运行 `node TradingView_MCP_Chen0xA3.js --version`。把结果与上方「查看最新正式版」里的版本号对照。已安装的副本不会随 GitHub 更新自动升级。
+在项目目录运行 `npm pkg get version`，或安装依赖后运行 `node TradingView_MCP_Chen0xA3.js --version`。把结果与上方「查看最新正式版」里的版本号对照。已安装的副本不会自动升级。v1.3.0 起可运行 `npm run watch -- upgrade`。从更早的版本升级时，先停掉盯盘，再运行 `git pull` 和 `npm ci --ignore-scripts`。
 
 ## 手动安装与检查
 
@@ -173,7 +221,7 @@ JSON 中 `checked` 是成功读取的组合数，`failures` 单列失败，`hits
 
 ### 这一轮失败后，下一轮还扫吗？
 
-内置计划每轮独立执行。失败后下一轮重新检查，错过的历史轮次不补扫。没有新信号时，请用运行记录区分已完成和漏扫。外部 Watch 可以使用 [monitorGroups 与原有调度器对接](./HEALTH.md#复用现有分组和时间表)，仍由原调度器负责下一轮。主机暂停期间无法执行检查或扫描。
+内置盯盘每轮独立执行。失败后下一轮重新检查，错过的历史轮次不补扫。没有新信号时，请用运行记录区分已完成和漏扫。外部 Watch 可以使用 [monitorGroups 与原有调度器对接](./HEALTH.md#复用现有分组和时间表)，仍由原调度器负责下一轮。主机暂停期间无法执行检查或扫描。
 
 ### 单个标的卡住时如何处理？
 
@@ -187,7 +235,7 @@ JSON 中 `checked` 是成功读取的组合数，`failures` 单列失败，`hits
 ## 判定与限制
 
 - 读取前核对品种、周期、两项指标与 K 线时间，比较连续两帧。主图按标记所在 K 线读取，副图按未取整的阶梯线数值判断 ≤ −40 超卖、≥ +40 超买，结合标签识别底背离和顶背离。
-- 最新已收盘与当前盘中分别报告。🔥 表示已收盘的同根同向叠加，📌 表示其他已收盘的跨周期同向信号。同一图表串行调用，扫描时避免手动切图。定时可选包内服务或已有调度器，二选一。信号去重和推送由原投递渠道负责。
+- 最新已收盘与当前盘中分别报告。🔥 表示已收盘的同根同向叠加，📌 表示其他已收盘的跨周期同向信号。同一图表串行调用，扫描时避免手动切图。定时可选包内服务或已有调度器，二选一。`npm run watch -- start` 自带去重和推送，用其他调度器时由原渠道负责。
 - 项目依赖 TradingView 图表内部结构，版本、图例语言和账号权限变化可能导致读取失败。失败不能当作无信号。项目不提供指标源码、账号或授权，与 TradingView 无官方关联。
 
 [MIT 许可证](./LICENSE)
