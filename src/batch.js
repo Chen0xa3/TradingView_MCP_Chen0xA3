@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { bounded, check, clock } from './deadline.js';
+import { bounded, check, clock, clockFault } from './deadline.js';
 import { readSwitchState } from './wait.js';
 import { checkTarget } from './look.js';
 
@@ -47,7 +47,11 @@ export async function attempt(job, read, timeout, signal, recover = recoverChart
     job.error = error;
     const timedOut = error.code==='READ_TIMEOUT' || error.code==='timeout' || /^Timed out/.test(error.message);
     log.status = signal?.aborted ? 'cancelled' : timedOut ? 'timeout' : 'failed';
-    if (scope.browser) {
+    if (error.code==='CLOCK_DISCONTINUITY') {
+      job.unsafe = true;
+      log.status = 'interrupted';
+      log.drift_ms = error.drift_ms;
+    } else if (scope.browser) {
       const start = clock();
       job.unsafe = !await recover(scope);
       log.recovery = job.unsafe ? 'unsafe' : 'ready';
@@ -60,7 +64,7 @@ export async function attempt(job, read, timeout, signal, recover = recoverChart
     }
     job.retry = !job.unsafe && log.attempt===1 && transient(error);
   } finally {
-    Object.assign(log,{elapsed_ms:scope.ms,stage:scope.stage,stages_ms:scope.times,actual:scope.actual});
+    Object.assign(log,{elapsed_ms:scope.ms,wall_ms:scope.wall_ms,stage:scope.stage,stages_ms:scope.times,actual:scope.actual});
   }
 }
 
@@ -77,7 +81,7 @@ export async function readBatch({symbols,timeframes,signal,timeout_ms=25000,retr
     signal?.throwIfAborted();
     await attempt(job,read,timeout_ms,signal,recover);
     attempts.push(job.log.at(-1));
-    if (job.unsafe) { unsafe=true; break; }
+    if (job.unsafe || clockFault()) { unsafe=true; break; }
     if (retry && !job.result && job.retry) queue.push(job);
   }
   const results = [], failures = [];

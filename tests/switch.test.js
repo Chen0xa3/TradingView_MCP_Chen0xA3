@@ -322,6 +322,39 @@ describe('switching through a simulated chart', () => {
     assert.equal(switches,1);
   });
 
+  for (const stage of ['save','restore']) {
+    it('rejects a clock step during chart '+stage+' even outside a read',async t=>{
+      const now=Date.now;
+      let step=0, restored=0;
+      t.mock.method(Date,'now',()=>now()+step);
+      const original={symbol:fake.c.symbol,resolution:fake.c.resolution,latest:123,axes:[],
+        range:{from:1,to:123},spacing:1,offset:0};
+      fake.stub=expr=>{
+        if (expr.includes('document.visibilityState') || expr.startsWith('[...document.querySelectorAll')) return false;
+        if (expr.includes('requestAnimationFrame')) return true;
+        if (expr.includes('function view(')) {
+          if (expr.includes('...["restore"')) restored++;
+          if (expr.includes('...["'+stage+'"')) step=3407268;
+          return original;
+        }
+        if (expr.includes('function inspectChart(')) {
+          return {symbol:fake.c.symbol,resolution:fake.c.resolution,legend_resolution:fake.c.resolution,
+            ready:true,title_matches:true,last_bar_time:100,latest_visible:true};
+        }
+        if (expr.includes('function renderedSignals('))
+          return [{time:100,closeTime:200,signals:['超卖'],confirmed:true}];
+      };
+      const r=await monitor({symbols:['BINANCE:BTCUSDT.P'],timeframes:['4H']});
+      assert.equal(r.interrupted,true);
+      assert.equal(r.success,false);
+      assert.equal(r.restore.ok,false);
+      assert.equal(r.hits.length,0);
+      assert.equal(r.attempts.length,stage==='save'?0:1);
+      assert.equal(restored,stage==='save'?0:1);
+      assert.equal((await readSwitchState()).symbol,fake.c.symbol);
+    });
+  }
+
   it('runs a full monitor transaction, defers a lost study read and restores the original view once',async()=>{
     const original = {symbol:fake.c.symbol,resolution:fake.c.resolution,latest:123,axes:[],
       range:{from:1,to:123},spacing:1,offset:0};

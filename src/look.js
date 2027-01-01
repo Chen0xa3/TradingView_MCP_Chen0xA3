@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { claim } from './guard.js';
-import { bounded, check, command, phase } from './deadline.js';
+import { bounded, check, command, phase, cleanupFocus } from './deadline.js';
 import { evaluate, getClient, port, pinChart, disconnect } from './connection.js';
 import { matchSymbol, normalizeResolution, readSwitchState, waitForChartReady, setSymbol, setTimeframe } from './wait.js';
 
@@ -250,7 +250,7 @@ export async function withChart(temporary, run) {
       } else failure = Error((failure ? failure.message + '. ' : '') + 'Restore failed: ' + err.message);
     } finally {
       try {
-        if (emulate) await bounded(1500,()=>client.Emulation.setFocusEmulationEnabled({enabled:false}));
+        if (emulate) await cleanupFocus(()=>client.Emulation.setFocusEmulationEnabled({enabled:false}));
       } catch {
         if (result?.failures) {
           result.success = false;

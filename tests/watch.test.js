@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { claim } from '../src/guard.js';
 import { doctor,entry,foreground,manage,manager,plan,service } from '../src/service.js';
-import { coverage,execute,incident,load,nextSlot,notify,save,scanOnce,tick } from '../src/watch.js';
+import { coverage,execute,incident,load,nextSlot,resumeSlot,notify,save,scanOnce,tick } from '../src/watch.js';
 
 const temp=t=>{
   const dir=mkdtempSync(join(tmpdir(),'tv-watch-test-'));
@@ -87,6 +87,18 @@ test('single CLI call, no exception text persisted and no change to user scan se
   assert.equal(statSync(result).mode & 0o777,0o600);
   assert.match(load(result).brief,/读取失败/);
 });
+test('fixed-interval watch records a clock interruption without posting signals',async t=>{
+  const dir=temp(t);
+  const data={success:false,checked:0,unsafe:true,hits:[],candles:[],failures:[],
+    interrupted:true,code:'CLOCK_DISCONTINUITY',drift_ms:3407268};
+  assert.equal(await scanOnce({every:60,port:12345},dir,123,
+    async()=>({ok:false,output:JSON.stringify(data)})),false);
+  const saved=load(join(dir,'latest.json'));
+  assert.equal(saved.complete,false);
+  assert.equal(saved.code,data.code);
+  assert.equal(saved.drift_ms,data.drift_ms);
+  assert.match(saved.brief,/已作废/);
+});
 test('worker and interval are exclusive, no implicit backfill or unsupported platform',()=>{
   for (const opts of [{},{every:1},{every:60,offset:60},{worker:process.execPath},
       {worker:process.execPath,every:60,'next-only':true}]) assert.throws(()=>plan(opts,12345));
@@ -163,7 +175,9 @@ test('supervisor restart preserves a single failure event across crashes', {time
   const child=spawn(process.execPath,[entry,'serve','12345'],{env:{...process.env,HOME:dir}});
   t.after(()=>child.kill('SIGKILL'));
   const attempts=()=>existsSync(join(dir,'attempts'))?readFileSync(join(dir,'attempts'),'utf8'):'';
-  for(let i=0;i<100 && !existsSync(join(dir,'events'));i++) await sleep(30);
+  // Shell redirection creates the file before cat has written the event.
+  const eventReady=()=>existsSync(join(dir,'events')) && readFileSync(join(dir,'events'),'utf8').endsWith('\n');
+  for(let i=0;i<100 && !eventReady();i++) await sleep(30);
   assert.equal(attempts(),'1\n');
   assert.equal(load(join(dir,'events')).type,'worker_unstable');
   const done=once(child,'exit');
@@ -265,4 +279,64 @@ test('doctor is read-only and leaves external schedules and delivery unverified'
   assert.equal(linux.cronDaemonHint,'detected');
   assert.equal(linux.unitActive,null);
   assert.deepEqual(calls,[['systemctl','--user','show','--property=Version'],['pgrep','-x','cron|crond']]);
+});
+
+for (const scenario of ['failed','threw','probe failed','old cursor','expired','late return']) {
+  test('next scheduled slot runs once without replay after '+scenario,async()=>{
+    const hour=plan({every:60},12345);
+    const eleven=iso('11:00:10'), noon=iso('12:00:10');
+    let now=eleven;
+    const state={next:eleven,nextCheck:0,failures:0};
+    const calls=[];
+    const ops={now:()=>now,commit:()=>{},alert:async()=>{},
+      probe:async()=>{if(now===eleven && scenario==='probe failed') throw Error('offline');return true;},
+      scan:async due=>{
+        calls.push(due);
+        if(due===eleven && scenario==='threw') throw Error('simulated failure');
+        if(due===eleven && scenario==='late return') now=noon+1000;
+        return due===noon;
+      }};
+    if (!['old cursor','expired'].includes(scenario)) await tick(hour,state,ops);
+    now=noon+(scenario==='expired'?60000:12000);
+    await tick(hour,state,ops);
+    await tick(hour,state,ops);
+    assert.deepEqual(calls,scenario==='expired'?[]:
+      ['old cursor','probe failed'].includes(scenario)?[noon]:[eleven,noon]);
+    assert.equal(state.result,scenario==='expired'?'skipped':'complete');
+    assert.equal(state.next,iso('13:00:10'));
+  });
+}
+
+test('expired child is reaped before another round, no stale output', {timeout:5000},async t=>{
+  let child;
+  const now=Date.now;
+  let step=0;
+  t.mock.method(Date,'now',()=>now()+step);
+  const r=await execute(process.execPath,['-e',"console.log('old');setInterval(()=>{},10000)"],{
+    capture:true,timeout:3000,expiresAt:now()+60000,onStart:p=>{child=p;step=3407268;}});
+  assert.equal(r.interrupted,true);
+  assert.equal(r.code,'CLOCK_DISCONTINUITY');
+  assert.equal(r.output,'');
+  assert.ok(child.signalCode || child.exitCode!==null);
+  assert.equal((await execute(process.execPath,['-e',''],{expiresAt:Date.now()+5000})).ok,true);
+});
+
+test('expired slot cannot launch a child, no signal carried into latest result',async t=>{
+  const dir=temp(t);
+  const r=await execute(process.execPath,['-e',''],{expiresAt:Date.now()-1,onStart:()=>assert.fail()});
+  assert.equal(r.code,'SLOT_EXPIRED');
+  save(join(dir,'latest.json'),{complete:true,hits:[{symbol:'OLD'}]});
+  assert.equal(await scanOnce(config,dir,123,async()=>r),false);
+  assert.deepEqual(load(join(dir,'latest.json')).hits,[]);
+});
+
+test('restart uses only an unclaimed current slot of the same plan within grace',()=>{
+  const hour={every:60,offset:0};
+  const noon=iso('12:00:10'),later=iso('13:00:10');
+  const prev={...hour,next:noon,lastClaim:iso('11:00:10')};
+  assert.equal(resumeSlot(noon+59999,hour,prev),noon);
+  assert.equal(resumeSlot(noon+60000,hour,prev),later);
+  assert.equal(resumeSlot(noon+1,hour,{...prev,lastClaim:noon}),later);
+  assert.equal(resumeSlot(noon+1,hour,{...prev,offset:30}),later);
+  assert.equal(resumeSlot(noon+1,hour,{}),later);
 });

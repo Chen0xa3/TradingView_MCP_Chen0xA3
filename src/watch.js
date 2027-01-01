@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { alive, bootId, claim } from './guard.js';
 import { checkSlots, readJournal } from './health.js';
 import { brief } from './signals.js';
+import { clock, clockFault } from './deadline.js';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const minute = 60000;
@@ -14,6 +15,16 @@ export function nextSlot(now, every, offset) {
   const anchor = offset * minute + 10000;
   return anchor + (Math.floor((now - anchor) / step) + 1) * step;
 }
+// Reuse only a persisted, still valid and unclaimed slot for this plan.
+// A fresh install or changed schedule always starts in the future.
+export function resumeSlot(started,{every,offset},prev) {
+  const next = nextSlot(started,every,offset);
+  const current = next-every*minute;
+  if (prev.every===every && prev.offset===offset && prev.next<=current &&
+      current>(prev.lastClaim ?? -1) && started-current<minute) return current;
+  return next;
+}
+
 export function save(path, data) {
   const tmp = path + '.' + process.pid + '.' + Date.now() + '.tmp';
   writeFileSync(tmp, JSON.stringify(data)+'\n', {mode:0o600, flag:'wx'});
@@ -25,7 +36,12 @@ export function load(path) {
 
 // No shell or copied terminal environment in the service definition. Do not
 // include child output in errors, logs, or recovery notifications.
-export function execute(command,args,{cwd=root,env=process.env,input='',timeout,capture=false,onStart}={}) {
+export function execute(command,args,{cwd=root,env=process.env,input='',timeout,capture=false,onStart,expiresAt}={}) {
+  // Only a one-shot chart child can have a wall deadline. Never terminate
+  // the supervisor, a long-running external daemon, or a peer's process.
+  const reference = {wall:Date.now(),mono:clock()};
+  if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || reference.wall>=expiresAt))
+    return Promise.resolve({ok:false,interrupted:true,code:'SLOT_EXPIRED',output:''});
   return new Promise(resolve=>{
     const child = spawn(command,args,{cwd,env,stdio:['pipe',capture?'pipe':'ignore','ignore'],
       timeout,killSignal:'SIGKILL'});
@@ -36,8 +52,26 @@ export function execute(command,args,{cwd=root,env=process.env,input='',timeout,
       if (output.length + chunk.length > 4000000) overflow = true;
       else output += chunk;
     });
-    child.once('error',()=>{ if (!child.pid) resolve({ok:false}); });
-    child.once('close',code=>resolve({ok:code===0 && !overflow,output:overflow?'':output}));
+    let expiry, fault;
+    function expired() {
+      if (expiresAt===undefined) return false;
+      fault ??= clockFault(reference)?.code ?? (Date.now()>=expiresAt ? 'SLOT_EXPIRED' : undefined);
+      return Boolean(fault);
+    }
+    if (expiresAt!==undefined && child.pid) {
+      expiry=setInterval(()=>{
+        if (!expired()) return;
+        clearInterval(expiry);
+        if (child.exitCode===null && child.signalCode===null) child.kill('SIGKILL');
+      },500);
+      expiry.unref();
+    }
+    child.once('error',()=>{ if (!child.pid) resolve({ok:false,output:''}); });
+    child.once('close',code=>{
+      clearInterval(expiry);
+      if (expired()) return resolve({ok:false,interrupted:true,code:fault,output:''});
+      resolve({ok:code===0 && !overflow,output:overflow?'':output});
+    });
     if (child.pid && onStart) {
       try { onStart(child); }
       catch (err) { child.kill('SIGTERM'); throw err; }
@@ -77,15 +111,23 @@ export async function incident(dir,kind,failed,send,now=Date.now()) {
 
 export async function scanOnce(config,dir,due,run=execute) {
   const env = {...process.env,TV_CDP_PORT:String(config.port),TV_HEALTH_FILE:join(dir,'scan.log')};
-  const {ok,output} = await run(process.execPath,['TradingView_MCP_Chen0xA3.js','--scan','--json'],{
-    env, capture:true, timeout:Math.min(config.every*minute-10000,30*minute),
+  const budget=Math.min(config.every*minute-10000,30*minute);
+  const {ok,output,interrupted,code} = await run(process.execPath,['TradingView_MCP_Chen0xA3.js','--scan','--json'],{
+    env, capture:true, timeout:budget, expiresAt:Math.min(Date.now()+budget,due+config.every*minute),
   });
+  if (interrupted) {
+    save(join(dir,'latest.json'),{due,at:Date.now(),complete:false,checked:0,hits:[],candles:[],
+      attempts:[],failures:[],unsafe:true,interrupted:true,code,
+      brief:'⚠️ 本轮已中断或过期，信号已作废。'});
+    return false;
+  }
   let data;
   try { data = JSON.parse(output); } catch { return false; }
   const {success,checked,hits,candles,failures,attempts,unsafe} = data;
-  const complete = Boolean(ok && success && checked>0 && !failures.length);
+  const complete = Boolean(ok && success && !unsafe && !data.interrupted && data.restore?.ok!==false && checked>0 && !failures.length);
   // Keep only the latest local result, never store raw exception text.
   save(join(dir,'latest.json'),{due,at:Date.now(),complete,checked,hits,candles,attempts,unsafe,
+    ...(data.interrupted ? {interrupted:true,code:'CLOCK_DISCONTINUITY',drift_ms:data.drift_ms} : {}),
     restore:data.restore && {ok:data.restore.ok},
     failures:failures.map(({symbol,timeframe,stage,attempts})=>({symbol,timeframe,stage,attempts})),brief:brief(data)});
   return complete;
@@ -104,19 +146,22 @@ export async function tick(config,state,ops) {
   const {now,probe,scan,alert,commit} = ops;
   const at = now();
   if (at >= state.nextCheck || at >= state.next) {
-    state.ready = await probe();
+    try { state.ready = await probe(); } catch { state.ready = false; }
     state.nextCheck = now() + 5*minute;
     state.failures = state.ready ? 0 : state.failures+1;
     if (state.ready || state.failures >= 2 || now() >= state.next) await alert('browser_unavailable',!state.ready);
   }
-  const due = state.next;
-  if (now() < due) return;
+  const observed = now();
+  if (observed < state.next) return;
+  // On resume an old cursor must not consume the current on-time slot.
+  const next = nextSlot(observed,config.every,config.offset);
+  const due = Math.max(state.next,next-config.every*minute);
   // Advance the cursor durably BEFORE touching the chart. No replay on crash,
   // late wake, backward clock step or an overlong previous scan.
-  state.next = nextSlot(now(),config.every,config.offset);
+  state.next = next;
   if (due <= (state.lastClaim ?? -1)) return;
   state.lastClaim = due;
-  const eligible = state.ready && now()-due < minute;
+  const eligible = state.ready && observed-due < minute;
   state.result = eligible ? 'running' : 'skipped';
   commit();
   let ok = false;
@@ -141,7 +186,7 @@ export async function supervise(config,dir) {
     const commit = ()=>save(status,{...state,at:Date.now()});
     const alert = (kind,failed)=>incident(dir,kind,failed,event=>notify(config,event));
     if (!config.worker) {
-      state.next = nextSlot(started,config.every,config.offset);
+      state.next = resumeSlot(started,config,prev);
       state.first = prev.every===config.every && prev.offset===config.offset ? prev.first ?? state.next : state.next;
       state.every = config.every;
       state.offset = config.offset;
@@ -201,7 +246,7 @@ export async function supervise(config,dir) {
       }
     }
     if (prev.result==='running' ||
-        (prev.every===config.every && prev.offset===config.offset && prev.next<started))
+        (prev.every===config.every && prev.offset===config.offset && prev.next<state.next && prev.next<started))
       await alert('scan_incomplete',true);
     const ops = {
       now:Date.now,alert,commit,scan:due=>scanOnce(config,dir,due),
