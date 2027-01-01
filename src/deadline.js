@@ -5,10 +5,37 @@ const storage = new AsyncLocalStorage();
 export const context = () => storage.getStore();
 export const clock = () => performance.now();
 
+// A suspended VM can advance wall time without advancing the timer clock.
+// Keep the same reference across setup, reads, recovery and restore. A large
+// clock correction also makes time-sensitive signals untrustworthy.
+const scans = new AsyncLocalStorage();
+export function guardScan(run) {
+  if (scans.getStore()) return run();
+  return scans.run({wall:Date.now(), mono:clock()}, run);
+}
+
+// Disabling the focus override is cleanup only. It must remain possible
+// even after the scan has been invalidated. Never use this for chart edits.
+export const cleanupFocus = run => scans.exit(() => bounded(1500,run));
+
+export function clockFault(reference = scans.getStore()) {
+  if (!reference) return;
+  if (reference.fault) return reference.fault;
+  const drift = Math.round(Date.now() - reference.wall - (clock() - reference.mono));
+  if (Math.abs(drift) >= 5000) {
+    reference.fault = Object.assign(Error('Scan interrupted: system clock discontinuity'),
+      {code:'CLOCK_DISCONTINUITY', drift_ms:drift, unsafe:true});
+    return reference.fault;
+  }
+}
+
 export function check() {
   const scope = context();
   if (!scope) return;
-  if (scope.closed || clock() >= scope.end) throw scope.timeout;
+  if (scope.closed) throw scope.timeout;
+  const fault = clockFault(scope.reference);
+  if (fault) throw fault;
+  if (clock() >= scope.end) throw scope.timeout;
   scope.signal?.throwIfAborted();
 }
 
@@ -43,6 +70,8 @@ export function phase(name) {
 export async function bounded(ms, run, scope = {}) {
   if (!Number.isFinite(ms) || ms <= 0 || ms > 2147483647) throw Error('Invalid read deadline');
   const start = clock();
+  const wall = Date.now();
+  scope.reference = scans.getStore() ?? {wall, mono:start};
   const timeout = Object.assign(Error('Timed out after '+ms+'ms'),{code:'READ_TIMEOUT'});
   Object.assign(scope,{end:start+ms,timeout,times:{},closed:false});
   let timer, abort;
@@ -61,7 +90,13 @@ export async function bounded(ms, run, scope = {}) {
       check();
       return value;
     });
-    return await Promise.race([task,stop]);
+    const value = await Promise.race([task,stop]);
+    const fault = clockFault(scope.reference);
+    if (fault) throw fault;
+    return value;
+  } catch (error) {
+    if (scope.signal?.aborted) throw error;
+    throw clockFault(scope.reference) ?? error;
   } finally {
     clearTimeout(timer);
     if (abort) scope.signal.removeEventListener('abort',abort);
@@ -70,5 +105,6 @@ export async function bounded(ms, run, scope = {}) {
     if (scope.stage) scope.times[scope.stage] = (scope.times[scope.stage] || 0) + now - scope.since;
     for (const key in scope.times) scope.times[key] = Math.round(scope.times[key]);
     scope.ms = Math.round(now-start);
+    scope.wall_ms = Date.now()-wall;
   }
 }

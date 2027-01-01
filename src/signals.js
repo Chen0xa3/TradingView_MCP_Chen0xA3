@@ -1,5 +1,5 @@
 import { attempt, readBatch } from './batch.js';
-import { context, phase } from './deadline.js';
+import { context, phase, guardScan, clockFault } from './deadline.js';
 import { recordScan } from './health.js';
 import { evaluate } from './connection.js';
 import { prepareChart, withChart, checkFrame, repaint } from './look.js';
@@ -170,7 +170,9 @@ function describe(periods) {
     .map(({text, frames}) => frames.join('＋') + ' ' + text).join('｜');
 }
 
-export function brief({hits, failures, candles = [], restore, unsafe}) {
+export function brief({hits, failures, candles = [], restore, unsafe, interrupted, code}) {
+  if (interrupted && code==='SLOT_EXPIRED') return '⚠️ 本轮已过期，信号已作废。';
+  if (interrupted) return '⚠️ 系统时间跳变，本批已中止，信号已作废。请检查图表状态。';
   const label = labels([...candles, ...hits, ...failures]);
   const groups = new Map();
   for (const {symbol, confirmed, signals, timeframe} of hits) {
@@ -223,7 +225,38 @@ export function brief({hits, failures, candles = [], restore, unsafe}) {
   return sections.join('\n\n') || '无信号';
 }
 
-export async function scanSignals(options, read = readSignals) {
+// Never mix pre-suspension and post-resume data in a notification.
+// Earlier reads remain visible in attempts, but are no longer actionable.
+function guarded(options, run) {
+  return guardScan(async () => {
+    const start = Date.now();
+    let result;
+    try {
+      result = await run();
+    } catch (error) {
+      if (options.signal?.aborted || !clockFault()) throw error;
+    }
+    const fault = clockFault();
+    if (!fault) return result;
+    const attempts = result?.attempts ?? [];
+    const failures = [];
+    for (const timeframe of new Set(options.timeframes)) {
+      for (const symbol of new Set(options.symbols)) {
+        const count = attempts.filter(a=>a.symbol===symbol && a.timeframe===timeframe).length;
+        failures.push({symbol,timeframe,attempts:count,stage:count?'invalidated':'skipped',error:fault.message});
+      }
+    }
+    return {success:false, checked:0, elapsed_ms:Math.max(0,Date.now()-start), hits:[], candles:[], failures, attempts,
+      interrupted:true, code:fault.code, drift_ms:fault.drift_ms, unsafe:true,
+      restore:{ok:false,error:'Chart state unverified after clock discontinuity'}};
+  });
+}
+
+export function scanSignals(options, read = readSignals) {
+  return guarded(options,()=>collect(options,read));
+}
+
+async function collect(options, read) {
   const start = Date.now();
   const {results,failures,attempts,unsafe} = await readBatch(options,read);
   const hits = summarize(results);
@@ -236,11 +269,11 @@ export async function scanSignals(options, read = readSignals) {
 }
 
 export function monitor(options) {
-  return recordScan(options, runMonitor, process.env.TV_HEALTH_FILE);
+  return recordScan(options, opts=>guarded(opts,()=>runMonitor(opts)), process.env.TV_HEALTH_FILE);
 }
 
 async function runMonitor(options) {
   const start = Date.now();
-  const result = await withChart(true, () => scanSignals(options));
+  const result = await withChart(true, () => collect(options,readSignals));
   return {...result, elapsed_ms: Date.now() - start};
 }

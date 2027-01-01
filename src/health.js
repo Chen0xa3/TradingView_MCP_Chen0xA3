@@ -9,7 +9,7 @@ export async function recordScan(options, run, file, now = Date.now) {
   const write = (status, checked = 0) => {
     try {
       if (!isAbsolute(file)) throw Error();
-      const row = {started, at: now(), status, expected, checked};
+      const row = {started, at: Math.max(started,now()), status, expected, checked};
       appendFileSync(file, JSON.stringify(row) + '\n', {mode: 0o600});
     } catch {
       // Health telemetry must never abort or retry a scan.

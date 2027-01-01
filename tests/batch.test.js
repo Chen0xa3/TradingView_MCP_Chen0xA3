@@ -124,3 +124,50 @@ test('external scheduler can own retries without a nested second pass',async()=>
   assert.deepEqual(r.failures.map(f=>f.attempts),[1,1,1]);
   assert.equal(r.attempts.length,3);
 });
+
+for (const jump of [3407268,-60000]) {
+  test('wall clock step invalidates earlier hits and prevents retries: '+jump,async t=>{
+    const now=Date.now;
+    let step=0, mutations=0;
+    t.mock.method(Date,'now',()=>now()+step);
+    const r=await scanSignals(plan,async(s,tf)=>{
+      if(s===plan.symbols[1]) {
+        context().browser=true;
+        step=jump;
+        await command(()=>mutations++);
+      }
+      return success(s,tf);
+    });
+    assert.equal(mutations,0);
+    assert.equal(r.interrupted,true);
+    assert.equal(r.unsafe,true);
+    assert.equal(r.success,false);
+    assert.equal(r.checked,0);
+    assert.equal(r.hits.length+r.candles.length,0);
+    assert.deepEqual(r.failures.map(f=>f.stage),['invalidated','invalidated','skipped']);
+    assert.deepEqual(r.attempts.map(a=>a.status),['ok','interrupted']);
+    assert.ok(Math.abs(r.drift_ms-jump)<100);
+    assert.match(brief(r),/已作废/);
+    assert.doesNotMatch(brief(r),/无信号|超卖/);
+  });
+}
+
+test('both a delayed success and a transient error after clock jump invalidate the scan',async t=>{
+  const now=Date.now;
+  let step=0;
+  t.mock.method(Date,'now',()=>now()+step);
+  for (const fails of [false,true]) {
+    const r=await scanSignals(plan,async(s,tf)=>{
+      step+=3407268;
+      if (fails) throw Error('Timed out waiting for chart');
+      return success(s,tf);
+    });
+    assert.equal(r.code,'CLOCK_DISCONTINUITY');
+    assert.equal(r.hits.length,0);
+    assert.equal(r.attempts.length,1);
+    assert.ok(r.attempts[0].wall_ms>=3407268);
+  }
+  const next=await scanSignals(plan,success);
+  assert.equal(next.success,true);
+  assert.equal(next.checked,3);
+});
